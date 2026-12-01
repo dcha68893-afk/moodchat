@@ -26,7 +26,7 @@ const LEX = {
   LOW: ['running low', 'running out', 'run out', 'low on', 'low stock', 'out of stock', 'finished', 'sold out', 'finishing', 'almost finished', 'zinaisha', 'zinakwisha', 'zimeisha', 'zinakaribia kuisha', 'zinazoisha', 'zinazokaribia kuisha', 'zilizoisha', 'zinakaribia kwisha', 'zinazokwisha', 'inaisha', 'chache', 'few left', 'shortage', 'stock ndogo'],
   STOCKW: ['stock', 'stoku', 'left', 'remaining', 'zimebaki', 'imebaki', 'zilizobaki', 'iliyobaki', 'zimesalia', 'imesalia', 'zilizopo', 'iliyopo', 'in stock'],
   CUST: ['customers', 'customer', 'wateja', 'mteja', 'clients', 'client', 'buyers', 'wanunuzi'],
-  SALESW: ['sales', 'sold', 'sell', 'takings', 'mauzo', 'revenue', 'mapato', 'turnover', 'business', 'biashara', 'income'],
+  SALESW: ['sales', 'sold', 'sell', 'selling', 'takings', 'mauzo', 'revenue', 'mapato', 'turnover', 'business', 'biashara', 'income'],
   PROFIT: ['profit', 'profits', 'faida', 'gain', 'gains', 'net profit', 'earned', 'nimepata', 'tumepata', 'we made', 'did we make', 'make this month', 'made this month'],
   WHYQ: ['why', 'kwa nini', 'nini kimesababisha', 'sababu', 'explain', 'eleza', 'how come', 'what caused', 'reason'],
   UPDOWN: ['drop', 'dropped', 'down', 'decrease', 'decreased', 'fell', 'lower', 'less', 'imeshuka', 'imepungua', 'increase', 'increased', 'up', 'rose', 'higher', 'more', 'imeongezeka', 'imepanda', 'change', 'changed'],
@@ -35,6 +35,16 @@ const LEX = {
   BEST: ['best selling', 'top selling', 'bestsellers', 'best seller', 'best sellers', 'sells best', 'sell best', 'most sold', 'zinazouzwa sana', 'zinazouzwa vizuri', 'zinazouzwa zaidi', 'zinazotoka', 'popular', 'most profitable', 'best products'],
   DEBT: ['owes me', 'owe me', 'who owes', 'madeni', 'deni', 'wanadaiwa', 'wanaonidai', 'credit customers', 'on credit', 'unpaid customers', 'wateja wanaodaiwa', 'receivables', 'hawajanilipa', 'wamenidai', 'hawajalipa', 'wanaodaiwa', 'wanaonidai', 'not paid me', 'havent paid me', 'wakopaji', 'wamekopa'],
   EXPV: ['expense', 'expenses', 'gharama', 'matumizi ya duka', 'spent on', 'nimelipia', 'nililipia', 'rekodi gharama', 'record expense', 'add expense', 'i paid for', 'paid for'],
+  PRICE: ['price', 'cost of', 'bei', 'ni bei gani', 'how much is', 'what does it cost', 'selling price', 'bei ya kuuza', 'bei ya'],
+  SUMMARY: ['business summary', 'summary of my business', 'business performance', 'business overview', 'muhtasari wa biashara', 'hali ya biashara', 'biashara yangu inaendeleaje'],
+  NEXT: ['what should i do next', 'what needs my attention', 'needs my attention today', 'next step', 'nifanye nini', 'nini nifanye', 'mambo ya kufanya leo', 'attention today', 'todays priorities'],
+  NOPRICE: ['no selling price', 'without a selling price', 'missing selling price', 'products with no price', 'hazina bei ya kuuza', 'hazina bei'],
+  VALUE: ['business worth in stock', 'worth in terms of stock', 'value of my stock', 'stock value', 'inventory value', 'worth of stock', 'thamani ya stock', 'thamani ya stoku', 'thamani ya bidhaa'],
+  MOVEMENT: ['stock movement', 'stock movements', 'movement history', 'stock history', 'received stock', 'stock received', 'stock sold', 'stock lost', 'movement', 'historia ya stock', 'mabadiliko ya stock', 'stoku imeingia', 'stoku imetoka'],
+  WASTE: ['spoilage', 'spoiled', 'spoilt', 'expired', 'expiry', 'waste report', 'waste losses', 'damaged stock', 'stock losses', 'hasara ya bidhaa', 'bidhaa zilizoharibika', 'zilizoharibika', 'upotevu', 'kuharibika'],
+  SUPPLIER: ['supplier', 'suppliers', 'vendor', 'vendors', 'msambazaji', 'wasambazaji', 'supplier debt', 'supplier balance'],
+  BUSY: ['busiest hours', 'busiest selling hours', 'busy hours', 'peak hours', 'best selling hours', 'muda wa mauzo', 'saa za mauzo', 'masaa ya biashara'],
+  ADDV: ['add', 'create', 'register', 'ongeza', 'sajili', 'weka'],
   SALEV: ['i sold', 'we sold', 'nimeuza', 'niliuza', 'tumeuza', 'nimeuzia', 'tumeuzia', 'customer bought', 'amenunua', 'wamenunua'],
   UNNEC: ['unnecessary', 'wasteful', 'waste', 'cut', 'reduce', 'save on', 'cost cutting', 'zisizo za lazima', 'punguza', 'kupunguza', 'too much on', 'overspending', 'where am i spending', 'wapi natumia'],
   FORECAST: ['forecast', 'predict', 'prediction', 'expect', 'next week', 'next month', 'tomorrow', 'will sell', 'future', 'estimate', 'projection', 'wiki ijayo', 'mwezi ujao', 'kesho', 'itauza', 'nitauza'],
@@ -86,26 +96,36 @@ const RULES = [
   R('money.chama_outstanding', 0.9, ['CHAMA', 'NOTPAID'], [], { ui: 'money.chama_outstanding' }),
   R('money.chama_outstanding', 0.8, ['NOTPAID', 'CHAMA'], [], { ui: 'money.chama_outstanding' }),
   R('money.chama_month', 0.8, ['CHAMA', 'DUEW'], ['NOTPAID'], { ui: 'money.chama_month' }),
-  R('money.prepare_transfer', 0.85, ['SENDV'], ['MSGW', 'MSGSEND', 'EXPV', 'SALEV', 'REMIND'], { ui: 'money.prepare_transfer', requires: ['amount', 'to'], sensitive: true }),
+  R('money.prepare_transfer', 0.85, ['SENDV'], ['MSGW', 'MSGSEND', 'EXPV', 'SALEV', 'REMIND', 'SUMMARY'], { ui: 'money.prepare_transfer', requires: ['amount', 'to'], sensitive: true }),
   // ── DUKA: reads ──
-  R('duka.products_count', 0.9, ['COUNTQ', 'PRODUCTW'], ['LOW', 'SLOW', 'STOCKW'], { ui: 'duka.products_count' }),
+  R('duka.products_count', 0.9, ['COUNTQ', 'PRODUCTW'], ['LOW', 'SLOW', 'STOCKW'], { ui: 'duka.products_count', tool: 'duka.products_count' }),
+  R('duka.business_summary', 0.9, ['SUMMARY'], ['MARKETW'], { tool: 'duka.business_summary' }),
+  R('duka.next_actions', 0.9, ['NEXT'], [], { tool: 'duka.next_actions' }),
   R('duka.products_count', 0.8, ['COUNTQ', 'PRODUCTW', 'STOCKW'], ['LOW', 'SLOW', 'BUYQ'], { ui: 'duka.products_count' }),
-  R('duka.low_stock', 0.9, ['LOW'], ['BUYQ'], { ui: 'duka.low_stock' }),
+  R('duka.low_stock', 0.9, ['LOW'], ['BUYQ'], { ui: 'duka.low_stock', tool: 'duka.low_stock' }),
   R('duka.restock', 0.9, ['BUYQ'], [], { tool: 'duka.restock' }),
   R('duka.restock', 0.85, ['PRODUCTW', 'BUYQ'], [], { tool: 'duka.restock' }),
   R('duka.slow_movers', 0.9, ['SLOW'], [], { tool: 'duka.slow_movers' }),
   R('duka.best_sellers', 0.85, ['BEST'], ['MARKETW'], { tool: 'duka.best_sellers' }),
-  R('duka.customers_count', 0.9, ['COUNTQ', 'CUST'], ['DEBT'], { ui: 'duka.customers_count' }),
+  R('duka.customers_count', 0.9, ['COUNTQ', 'CUST'], ['DEBT'], { ui: 'duka.customers_count', tool: 'duka.customers_count' }),
   R('duka.debts', 0.9, ['DEBT'], ['CHAMA'], { ui: 'duka.debts', tool: 'duka.unpaid_customers', slotsFrom: ['who'] }),
   R('duka.debts', 0.82, ['CUST', 'NOTPAID'], ['CHAMA'], { ui: 'duka.debts', tool: 'duka.unpaid_customers' }),
-  R('duka.stock', 0.8, ['STOCKW'], ['LOW', 'COUNTQ', 'BUYQ'], { ui: 'duka.stock', requires: ['product'] }),
+  R('duka.stock', 0.8, ['STOCKW'], ['LOW', 'COUNTQ', 'BUYQ'], { ui: 'duka.stock', tool: 'duka.stock_lookup', requires: ['product'] }),
+  R('duka.price', 0.88, ['PRICE'], ['BUYQ', 'SALEV', 'NOPRICE'], { tool: 'duka.price_lookup', requires: ['product'] }),
+  R('duka.stock_value', 0.9, ['VALUE'], [], { tool: 'duka.stock_value' }),
+  R('duka.products_missing_price', 0.9, ['NOPRICE'], [], { tool: 'duka.products_missing_price' }),
+  R('duka.expenses_summary', 0.88, ['EXPV', 'HOWMUCH'], [], { tool: 'duka.expenses_summary', slotsFrom: ['period'], periodEnum: ['today', 'week', 'month'] }),
+  R('duka.stock_movements', 0.88, ['MOVEMENT'], [], { tool: 'duka.stock_movements', slotsFrom: ['period'], periodEnum: ['today', 'week', 'month'] }),
+  R('duka.waste_summary', 0.88, ['WASTE'], [], { tool: 'duka.waste_summary' }),
+  R('duka.suppliers_summary', 0.88, ['SUPPLIER'], [], { tool: 'duka.suppliers_summary' }),
+  R('duka.busiest_hours', 0.88, ['BUSY'], [], { tool: 'duka.busiest_hours' }),
   R('duka.profit', 0.9, ['PROFIT'], ['WHYQ', 'ANOMALY'], { tool: 'duka.profit' }),
   R('duka.why', 0.9, ['WHYQ', 'SALESW'], [], { tool: 'duka.why' }),
   R('duka.why', 0.9, ['WHYQ', 'PROFIT'], [], { tool: 'duka.why' }),
   R('duka.why', 0.85, ['SALESW', 'UPDOWN', 'WHYQ'], [], { tool: 'duka.why' }),
-  R('duka.report', 0.85, ['SALESW'], ['PROFIT', 'WHYQ', 'FORECAST', 'SALEV', 'BEST', 'SLOW', 'ANOMALY'], { ui: 'duka.report', tool: 'duka.sales_summary', slotsFrom: ['period'], periodEnum: ['today', 'week', 'month'] }),
+  R('duka.report', 0.85, ['SALESW'], ['PROFIT', 'WHYQ', 'FORECAST', 'SALEV', 'BEST', 'SLOW', 'ANOMALY', 'BUSY', 'SUMMARY'], { ui: 'duka.report', tool: 'duka.sales_summary', slotsFrom: ['period'], periodEnum: ['today', 'week', 'month'] }),
   R('duka.forecast', 0.88, ['FORECAST'], ['MSGW', 'REMIND'], { tool: 'duka.forecast' }),
-  R('duka.unnecessary_expenses', 0.9, ['UNNEC'], [], { tool: 'duka.expense_review' }),
+  R('duka.unnecessary_expenses', 0.9, ['UNNEC'], ['WASTE'], { tool: 'duka.expense_review' }),
   R('duka.anomalies', 0.88, ['ANOMALY'], [], { tool: 'duka.anomalies' }),
   // ── DUKA: writes (always confirmed by the existing screen) ──
   R('duka.sale', 0.9, ['SALEV'], [], { ui: 'duka.sale', requires: ['items_text'], sensitive: true }),
@@ -165,7 +185,15 @@ function extractSlots(rule, original, prepared) {
     const caps = String(original || '').split(/\s+/).slice(1).filter((w) => /^\p{Lu}[\p{L}'’-]{1,}$/u.test(w.replace(/[?.,!]+$/, ''))).map((w) => w.replace(/[?.,!]+$/, ''));
     if (caps.length) slots.who = caps.slice(0, 3).join(' ');
   }
-  if (need.includes('product')) { const w = leftoverWords(original, prepared, allGroups.filter((g) => g !== 'STOP')).slice(0, 3); if (w.length) slots.product = w.join(' '); }
+  if (need.includes('product')) {
+    const w = leftoverWords(original, prepared, allGroups.filter((g) => g !== 'STOP')).slice(0, 6);
+    if (w.length) {
+      slots.product = w.join(' ')
+        .replace(/^(?:(?:half|quarter|nusu)\s+)?(?:a\s+)?(?:kilos?|kilograms?|kgs?|kg|grams?|g|litres?|liters?|litre|liter|l|lita|bunch(?:es)?|fungu|mafungu|packets?|packs?|pakiti|pieces?|pcs|vipande|bottles?|chupa|sacks?|bags?|gunia|magunia|crates?|trays?)\s+(?:of\s+)?/i, '')
+        .replace(/\s+(?:per|each)\s+(?:kilograms?|kgs?|kg|grams?|g|litres?|liters?|litre|liter|l|piece|packet|bunch)$/i, '')
+        .trim();
+    }
+  }
   if (need.includes('items_text')) { const t = String(original || '').replace(/\b(?:i|we)\s+sold\b|nimeuza|niliuza|tumeuza|nimeuzia|tumeuzia/i, '').replace(/\s+/g, ' ').trim(); if (t) slots.items_text = t.slice(0, 160); }
   if (rule.intent === 'duka.expense') { const m = /(?:on|for|kwa|ya)\s+([\p{L}][\p{L} ]{1,30})$/iu.exec(String(original || '').trim()); if (m) slots.description = m[1].trim(); }
   if (rule.intent === 'nav.open') { /* handled separately */ }

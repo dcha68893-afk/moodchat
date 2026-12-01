@@ -23,6 +23,11 @@ describe('intent recognition (English + Kiswahili)', () => {
   test.each([
     ['How much money do I have?', 'money.balance'], ['nina pesa ngapi', 'money.balance'],
     ['How many products are in my shop?', 'duka.products_count'], ['bidhaa zangu zimebaki ngapi', 'duka.products_count'],
+    ['Give me a summary of my business', 'duka.business_summary'], ['What should I do next?', 'duka.next_actions'],
+    ['What is the value of my stock?', 'duka.stock_value'], ['what is the price of sugar', 'duka.price'], ['which products have no selling price', 'duka.products_missing_price'],
+    ['How much have I spent on expenses this month?', 'duka.expenses_summary'], ['show stock movement this week', 'duka.stock_movements'],
+    ['give me my waste report', 'duka.waste_summary'], ['show my suppliers', 'duka.suppliers_summary'],
+    ['what are my busiest selling hours', 'duka.busiest_hours'],
     ['Which products are running out?', 'duka.low_stock'], ['bidhaa zinazokaribia kuisha', 'duka.low_stock'],
     ['Show my unpaid customers', 'duka.debts'], ['wateja wanaodaiwa', 'duka.debts'],
     ['Who has not contributed to our chama?', 'money.chama_outstanding'],
@@ -33,6 +38,11 @@ describe('intent recognition (English + Kiswahili)', () => {
     ['where can I cut expenses', 'duka.unnecessary_expenses'], ['bidhaa zinazokaa', 'duka.slow_movers'], ['mauzo ya leo', 'duka.report'],
     ['how much did I spend this month', 'money.spent'], ['open wallet', 'nav.open'], ['fungua duka', 'nav.open']
   ])('%s -> %s', (t, intent) => expect(I(t).intent).toBe(intent));
+  test('product names are extracted without spoken quantity units', () => {
+    expect(I('what is the price of one kilogram of tomatoes').slots.product).toBe('tomatoes');
+    expect(I('how much is 2 kg of potatoes').slots.product).toBe('potatoes');
+    expect(I('bei ya kilo moja ya viazi').slots.product).toBe('viazi');
+  });
   test('slots', () => {
     expect(I('tuma 500 kwa 0712345678').slots).toMatchObject({ amount: 500, to: '254712345678' });
     expect(I('send 2k to Wanjiru').slots).toMatchObject({ amount: 2000, to: 'Wanjiru' });
@@ -49,6 +59,10 @@ describe('engine: context, clarification, safety, fallback', () => {
   const tools = { run: async (name, args) => { calls.push([name, args]); return { ok: true, kind: 'known', data: { n: 1 }, say: { en: 'EN answer ' + (args.period || ''), sw: 'SW answer ' + (args.period || '') } }; } };
   let engine; beforeEach(() => { calls.length = 0; engine = createEngine({ tools }); });
 
+  test('new DUKA read tools are routed without external AI', async () => {
+    const cases = [['give me a summary of my business','duka.business_summary'],['what should I do next','duka.next_actions'],['what is the value of my stock','duka.stock_value'],['show my suppliers','duka.suppliers_summary'],['show stock movement this week','duka.stock_movements'],['how many customers do I have','duka.customers_count'],['what are my busiest selling hours','duka.busiest_hours']];
+    for (const [text, tool] of cases) { const r = await engine.handle({ userId: 7, text }); if (r.type !== 'answer') throw new Error(text + ' -> ' + JSON.stringify(r)); expect(calls[calls.length-1][0]).toBe(tool); }
+  });
   test('read question runs a tool for the caller only', async () => {
     const r = await engine.handle({ userId: 7, text: 'which products should I purchase' });
     expect(r.type).toBe('answer'); expect(calls[0][0]).toBe('duka.restock'); expect(calls[0][1].userId).toBe(7);
