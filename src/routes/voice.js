@@ -10,8 +10,9 @@ const express = require('express');
 const crypto = require('crypto');
 const { apiRateLimiter } = require('../middleware/rateLimiter');
 const voiceUnderstand = require('../services/voiceUnderstand');
-const voicePhrases = require('../services/voicePhrases');
+const { recognise } = require('../services/intelligence/intents');
 const voiceActions = require('../services/voiceActions');
+const voicePhrases = require('../services/voicePhrases');
 
 const ACTION_RE = /^[a-z0-9_.-]{1,48}$/i;
 const ALLOWED_OUTCOMES = new Set(['captured', 'on', 'off', 'heard', 'confirmed', 'cancelled', 'executed', 'rejected', 'error']);
@@ -65,14 +66,24 @@ function createRouter(opts = {}) {
   }
   router.post('/understand', apiRateLimiter, express.json({ limit: '4kb' }), async (req, res) => {
     try {
-      if (!enabled() || !voiceUnderstand.enabled()) return res.status(503).json({ ok: false, error: 'understand_disabled' });
+      if (!enabled()) return res.status(503).json({ ok: false, error: 'voice_disabled' });
       if (!req.user || req.user.id == null) return res.status(401).json({ ok: false, error: 'unauthorized' });
       const b = req.body || {};
       if (typeof b.transcript !== 'string' || !b.transcript.trim() || b.transcript.length > 300) return res.status(400).json({ ok: false, error: 'bad_transcript' });
       if (!allowed(String(req.user.id))) return res.status(429).json({ ok: false, error: 'rate_limited' });
+      // Built-in NECPRA grammar is always the first interpreter: no paid API, model download or network call.
+      // Read-only data questions belong to /api/intelligence/ask; this endpoint returns only safe UI actions.
+      const local = recognise(b.transcript.trim(), { lang: b.lang });
+      if (local.matched && local.ui) {
+        if (local.missing && local.missing.length) return res.json({ ok: true, understood: false, reason: 'missing_detail', missing: local.missing[0], intent: local.intent });
+        const built = voiceActions.buildPhrase(local.ui, local.slots);
+        if (built) return res.json({ ok: true, understood: true, id: built.id, module: built.module, phrase: built.phrase, confidence: local.confidence, source: 'built-in' });
+      }
+      // Optional Anthropic enhancement is a last resort only. Ordinary voice commands never require it.
+      if (!(opts.understand ? true : voiceUnderstand.enabled())) return res.json({ ok: true, understood: false, source: 'built-in' });
       const out = await (opts.understand || voiceUnderstand.understand)({ transcript: b.transcript.trim(), alternatives: b.alternatives, page: b.page, lang: b.lang });
-      if (!out.ok) return res.status(out.error === 'not_configured' ? 503 : 502).json({ ok: false, error: out.error });
-      return res.json(out);
+      if (!out.ok) return res.json({ ok: true, understood: false, source: 'built-in', fallback: out.error });
+      return res.json(Object.assign({ source: 'optional-model' }, out));
     } catch (e) {
       console.error('[voice] understand failed:', e && e.message);   // message only, never the transcript
       return res.status(500).json({ ok: false, error: 'understand_failed' });
