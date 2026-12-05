@@ -18,6 +18,7 @@ const nlp = require('./nlp');
 const voiceActions = require('../voiceActions');
 
 const CONTEXT_TTL_MS = Number(process.env.NECPRA_AI_CONTEXT_TTL_MS || 5 * 60000);
+const FOLLOW_UP = /^\s*(?:and|what about|how about|na|vipi|je)\b/i;
 const SW_HINT = /\b(?:nina|nimeuza|nikumbushe|wateja|bidhaa|mauzo|faida|pesa|salio|tuma|fungua|kesho|leo|ngapi|hawajalipa|wanadaiwa|chama|michango|zimebaki|gharama|nimetumia)\b/i;
 
 const T = {
@@ -72,6 +73,14 @@ function createEngine(deps = {}) {
       if (!text.trim()) return { type: 'unknown', say: say('unknown', lang), lang };
       const ctx = getCtx(uid);
       let rec = recognise(text, { lang });
+      // the recogniser's other guesses: only for questions, never for anything that changes data
+      if (!rec.matched && !(ctx && ctx.pending)) {
+        for (const alt of (Array.isArray(req.alternatives) ? req.alternatives : []).slice(0, 3)) {
+          if (typeof alt !== 'string') continue;
+          const r2 = recognise(alt.slice(0, 300), { lang });
+          if (r2.matched && !r2.sensitive && !(r2.missing && r2.missing.length)) { rec = r2; break; }
+        }
+      }
 
       // 1) answering a question we asked ("Who?" -> "Wanjiru")
       if (ctx && ctx.pending && (!rec.matched || rec.intent === ctx.pending.intent || rec.missing && rec.missing.length || (ctx.pending.missing[0] === 'when' && nlp.parseWhen(text)))) {   // a time given while we wait for a time answers that question ("tomorrow" must not start a forecast)
@@ -90,10 +99,13 @@ function createEngine(deps = {}) {
           rec = Object.assign({}, p.rec, { slots, missing, matched: true, ambiguous: false });
           clear(uid);
         }
-      } else if (ctx && ctx.lastIntent && ctx.lastTool && (!rec.matched || rec.confidence < 0.7)) {
+      } else if (FOLLOW_UP.test(text) && nlp.extractPeriod(nlp.prepare(text)) && (!rec.matched || rec.confidence < 0.7 || (req.previous && !(ctx && ctx.lastTool)))) {
         // 2) follow-up with only a new period: "and last week?" / "na wiki iliyopita?"
+        // the previous question may have been answered on the phone, so the client sends it along
         const period = nlp.extractPeriod(nlp.prepare(text));
-        if (period) rec = { matched: true, intent: ctx.lastIntent, confidence: 0.7, tool: ctx.lastTool, ui: null, slots: Object.assign({}, ctx.lastSlots, { period }), missing: [], ambiguous: false, followUp: true };
+        let last = ctx && ctx.lastTool ? ctx : null;
+        if (req.previous) { const p = recognise(String(req.previous).slice(0, 300), { lang }); if (p.matched && p.tool) last = { lastIntent: p.intent, lastTool: p.tool, lastSlots: p.slots }; }
+        if (last) rec = { matched: true, intent: last.lastIntent, confidence: 0.7, tool: last.lastTool, ui: null, slots: Object.assign({}, last.lastSlots, { period }), missing: [], ambiguous: false, followUp: true };
       }
 
       // 3) nothing matched: optional local model, validated through the same registry; otherwise honest "I don't know"

@@ -60,7 +60,9 @@ function createRouter(opts = {}) {
       if (typeof b.text !== 'string' || !b.text.trim() || b.text.length > 300) return res.status(400).json({ ok: false, error: 'bad_text' });
       const uid = String(uidOf(req));
       if (!allowed(uid)) return res.status(429).json({ ok: false, error: 'rate_limited' });
-      const out = await engine.handle({ userId: uidOf(req), text: b.text, lang: typeof b.lang === 'string' ? b.lang.slice(0, 12) : undefined, page: typeof b.page === 'string' ? b.page.slice(0, 24) : undefined, shopId: typeof b.shopId === 'string' ? b.shopId.slice(0, 64) : undefined });
+      const alternatives = (Array.isArray(b.alternatives) ? b.alternatives : []).filter((a) => typeof a === 'string' && a.length <= 300).slice(0, 3);
+      const previous = typeof b.previous === 'string' ? b.previous.slice(0, 300) : undefined;
+      const out = await engine.handle({ userId: uidOf(req), alternatives, previous, text: b.text, lang: typeof b.lang === 'string' ? b.lang.slice(0, 12) : undefined, page: typeof b.page === 'string' ? b.page.slice(0, 24) : undefined, shopId: typeof b.shopId === 'string' ? b.shopId.slice(0, 64) : undefined });
       return res.json(Object.assign({ ok: out.type !== 'error' }, out));
     } catch (e) { console.error('[intelligence] ask failed:', e && e.message); return res.status(500).json({ ok: false, error: 'ask_failed' }); }   // message only, never the text
   });

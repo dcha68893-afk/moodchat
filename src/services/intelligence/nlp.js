@@ -148,4 +148,23 @@ function parseWhen(text, now = new Date()) {
   return done(dayMs + (mins == null ? 9 * 60 : mins) * 60000);
 }
 
-module.exports = { normalize, prepare, numberWordsToDigits, extractAmount, extractPhone, extractPeriod, extractDueDate, parseWhen, PERIOD_WORDS };
+/* ───────── tolerant wording (misspellings, Sheng, sound-alikes). MUST stay identical in necpra-voice-nlu.js and services/intelligence/nlp.js.
+ * Used ONLY as a second try when the exact words were not understood. Numbers and capitalised words after the first (names) are never changed. */
+var ALIAS = { hw: 'how', hau: 'how', haw: 'how', mny: 'many', meny: 'many', mani: 'many', mch: 'much', mach: 'much', muc: 'much', frend: 'friend', frends: 'friends', freind: 'friend', freinds: 'friends', frnd: 'friend', frnds: 'friends', fren: 'friend', frens: 'friends',
+  hav: 'have', av: 'have', sel: 'sell', seld: 'sold', sael: 'sale', saels: 'sales', todey: 'today', tuday: 'today', tdy: 'today', yestaday: 'yesterday', yesterdy: 'yesterday', ystdy: 'yesterday', balanc: 'balance', balans: 'balance', ballance: 'balance', mesage: 'message', mesages: 'messages', msg: 'message', msgs: 'messages', stok: 'stock', customa: 'customer', custamas: 'customers', grup: 'group', grups: 'groups',
+  beshte: 'rafiki', mabeshte: 'marafiki', mabeste: 'marafiki', beste: 'rafiki', msee: 'rafiki', wasee: 'marafiki', ganji: 'pesa', doo: 'pesa', munde: 'pesa', chapaa: 'pesa', mkwanja: 'pesa', dooh: 'pesa' };
+var SOUND_WORDS = ['friends', 'friend', 'marafiki', 'balance', 'yesterday', 'today', 'messages', 'message', 'customers', 'products', 'expenses', 'transactions', 'suggestions', 'requests', 'members', 'groups', 'profit', 'stock', 'wallet', 'settings', 'status'];
+function soundKey(w) { return w.replace(/ph/g, 'f').replace(/ck/g, 'k').replace(/c(?=[eiy])/g, 's').replace(/[cq]/g, 'k').replace(/z/g, 's').replace(/(.)\1+/g, '$1').replace(/(?!^)[aeiouy]/g, ''); }
+var SOUNDS = {}; SOUND_WORDS.forEach(function (w) { var k = soundKey(w); SOUNDS[k] = k in SOUNDS ? null : w; });
+function loosen(text) {
+  var out = String(text == null ? '' : text).split(/\s+/).map(function (raw, i) {
+    if (/\d/.test(raw) || (i > 0 && /^[A-Z]/.test(raw))) return raw;
+    var w = raw.toLowerCase().replace(/[^a-z]/g, ''); if (!w) return raw;
+    if (Object.prototype.hasOwnProperty.call(ALIAS, w)) return ALIAS[w];
+    if (w.length >= 6 && SOUND_WORDS.indexOf(w) < 0) { var hit = SOUNDS[soundKey(w)]; if (hit && Math.abs(hit.length - w.length) <= 2) return hit; }
+    return raw;
+  }).join(' ');
+  return out.replace(/\bi got\b/i, 'do i have').replace(/\bdid i sell\b.*\bleo\b/i, 'did i sell today').replace(/\bniko na\b/i, 'nina');
+}
+
+module.exports = { loosen, normalize, prepare, numberWordsToDigits, extractAmount, extractPhone, extractPeriod, extractDueDate, parseWhen, PERIOD_WORDS };

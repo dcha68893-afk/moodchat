@@ -26,7 +26,7 @@ const LEX = {
   LOW: ['running low', 'running out', 'run out', 'low on', 'low stock', 'out of stock', 'finished', 'sold out', 'finishing', 'almost finished', 'zinaisha', 'zinakwisha', 'zimeisha', 'zinakaribia kuisha', 'zinazoisha', 'zinazokaribia kuisha', 'zilizoisha', 'zinakaribia kwisha', 'zinazokwisha', 'inaisha', 'chache', 'few left', 'shortage', 'stock ndogo'],
   STOCKW: ['stock', 'stoku', 'left', 'remaining', 'zimebaki', 'imebaki', 'zilizobaki', 'iliyobaki', 'zimesalia', 'imesalia', 'zilizopo', 'iliyopo', 'in stock'],
   CUST: ['customers', 'customer', 'wateja', 'mteja', 'clients', 'client', 'buyers', 'wanunuzi'],
-  SALESW: ['sales', 'sold', 'sell', 'selling', 'takings', 'mauzo', 'revenue', 'mapato', 'turnover', 'business', 'biashara', 'income'],
+  SALESW: ['tumeuza ngapi', 'sales', 'sold', 'sell', 'selling', 'takings', 'mauzo', 'revenue', 'mapato', 'turnover', 'business', 'biashara', 'income'],
   PROFIT: ['profit', 'profits', 'faida', 'gain', 'gains', 'net profit', 'earned', 'nimepata', 'tumepata', 'we made', 'did we make', 'make this month', 'made this month'],
   WHYQ: ['why', 'kwa nini', 'nini kimesababisha', 'sababu', 'explain', 'eleza', 'how come', 'what caused', 'reason'],
   UPDOWN: ['drop', 'dropped', 'down', 'decrease', 'decreased', 'fell', 'lower', 'less', 'imeshuka', 'imepungua', 'increase', 'increased', 'up', 'rose', 'higher', 'more', 'imeongezeka', 'imepanda', 'change', 'changed'],
@@ -72,6 +72,9 @@ const LEX = {
   PAGE_STATUS: ['status', 'hali'],
   PAGE_SETTINGS: ['settings', 'mipangilio'],
   PAGE_GAMES: ['games', 'michezo'],
+  MEMBERW: ['member', 'members', 'wanachama', 'mwanachama'],
+  SUGGESTW: ['suggestion', 'suggestions', 'suggested', 'mapendekezo', 'people you may know'],
+  PEOPLEF: ['woman', 'women', 'man', 'men', 'male', 'female', 'ladies', 'girl', 'girls', 'boy', 'boys', 'child', 'children', 'kids', 'wanawake', 'wanaume', 'watoto', 'madem', 'machali'],
   STOP: ['please', 'pls', 'kindly', 'tafadhali', 'naomba', 'nataka', 'hey', 'ok', 'okay', 'the', 'a', 'an', 'my', 'me', 'i', 'we', 'our', 'is', 'are', 'was', 'were', 'do', 'does', 'did', 'have', 'has', 'got', 'to', 'for', 'from', 'of', 'in', 'on', 'at', 'and', 'it', 'this', 'that', 'there', 'with', 'be', 'by', 'about', 'some', 'yangu', 'zangu', 'wangu', 'langu', 'ya', 'wa', 'za', 'la', 'kwa', 'na', 'kutoka', 'huyu', 'huu', 'hii', 'hizi', 'ni', 'je', 'can', 'you', 'could', 'would', 'will', 'what', 'which', 'who', 'whom', 'nani', 'gani', 'nini', 'kuna', 'tu', 'basi', 'sasa']
 };
 
@@ -123,12 +126,13 @@ const RULES = [
   R('duka.why', 0.9, ['WHYQ', 'SALESW'], [], { tool: 'duka.why' }),
   R('duka.why', 0.9, ['WHYQ', 'PROFIT'], [], { tool: 'duka.why' }),
   R('duka.why', 0.85, ['SALESW', 'UPDOWN', 'WHYQ'], [], { tool: 'duka.why' }),
-  R('duka.report', 0.85, ['SALESW'], ['PROFIT', 'WHYQ', 'FORECAST', 'SALEV', 'BEST', 'SLOW', 'ANOMALY', 'BUSY', 'SUMMARY'], { ui: 'duka.report', tool: 'duka.sales_summary', slotsFrom: ['period'], periodEnum: ['today', 'week', 'month'] }),
+  R('duka.report', 0.87, ['SALESW', 'HOWMUCH', 'SALEV'], ['PROFIT', 'WHYQ', 'FORECAST'], { ui: 'duka.report', tool: 'duka.sales_summary', slotsFrom: ['period'], periodEnum: ['today', 'yesterday', 'week', 'last_week', 'month', 'last_month'] }),
+  R('duka.report', 0.85, ['SALESW'], ['PROFIT', 'WHYQ', 'FORECAST', 'SALEV', 'BEST', 'SLOW', 'ANOMALY', 'BUSY', 'SUMMARY'], { ui: 'duka.report', tool: 'duka.sales_summary', slotsFrom: ['period'], periodEnum: ['today', 'yesterday', 'week', 'last_week', 'month', 'last_month'] }),
   R('duka.forecast', 0.88, ['FORECAST'], ['MSGW', 'REMIND'], { tool: 'duka.forecast' }),
   R('duka.unnecessary_expenses', 0.9, ['UNNEC'], ['WASTE'], { tool: 'duka.expense_review' }),
   R('duka.anomalies', 0.88, ['ANOMALY'], [], { tool: 'duka.anomalies' }),
   // ── DUKA: writes (always confirmed by the existing screen) ──
-  R('duka.sale', 0.9, ['SALEV'], [], { ui: 'duka.sale', requires: ['items_text'], sensitive: true }),
+  R('duka.sale', 0.9, ['SALEV'], ['HOWMUCH', 'COUNTQ'], { ui: 'duka.sale', requires: ['items_text'], sensitive: true }),
   R('duka.expense', 0.85, ['EXPV'], ['HOWMUCH', 'UNNEC'], { ui: 'duka.expense', requires: ['amount'], sensitive: true }),
   R('duka.expense', 0.84, ['SPENT', 'AMT'], ['HOWMUCH', 'SENDV', 'UNNEC', 'RECV'], { ui: 'duka.expense', requires: ['amount'], sensitive: true }),
   // ── marketplace (read-only, caller-scoped; every rule needs the marketplace word so DUKA questions are never captured) ──
@@ -142,8 +146,8 @@ const RULES = [
   // ── messenger / social ──
   R('messages.unread_check', 0.85, ['MSGW', 'UNREAD'], ['MSGSEND'], { ui: 'messages.unread_check' }),
   R('messages.open_chat', 0.78, ['MSGSEND'], ['REMIND', 'UNREAD', 'SALESW'], { ui: 'messages.open_chat', requires: ['name'], note: 'opens the chat; it never sends a message for you' }),
-  R('friends.count_friends', 0.85, ['COUNTQ', 'FRIENDW'], [], { ui: 'friends.count_friends' }),
-  R('groups.count', 0.85, ['COUNTQ', 'GROUPW'], [], { ui: 'groups.count' }),
+  R('friends.count_friends', 0.85, ['COUNTQ', 'FRIENDW'], ['SUGGESTW', 'PEOPLEF', 'MEMBERW'], { ui: 'friends.count_friends' }),
+  R('groups.count', 0.85, ['COUNTQ', 'GROUPW'], ['MEMBERW', 'SUGGESTW'], { ui: 'groups.count' }),
   R('games.coins', 0.85, ['COUNTQ', 'GAMECOINS'], [], { ui: 'games.coins' }),
   // ── navigation ──
   R('nav.back', 0.9, ['BACKW'], ['OPENV'], { ui: 'nav.back' })
@@ -217,8 +221,79 @@ function matchNavigation(original, prepared) {
  * @returns {{matched:boolean, intent?:string, confidence?:number, slots?:object, ui?:string, tool?:string, sensitive?:boolean, missing?:string[], candidates?:Array, ambiguous?:boolean, prepared:string}}
  */
 function recognise(text, opts = {}) {
+  const first = recogniseExact(text, opts);
+  if (first.matched) return first;
+  const fixed = nlp.loosen(String(text == null ? '' : text));
+  if (fixed === String(text)) return first;
+  const second = recogniseExact(fixed, opts);
+  // corrected words may answer a question, but never prepare a payment, sale or expense
+  return second.matched && !second.sensitive ? Object.assign(second, { corrected: true }) : first;
+}
+
+/* Whole-sentence commands for on-screen actions. Anchored on purpose: a sentence either clearly is the command or it is left to the rules below. */
+const cap = (n) => String(n || '').trim().split(' ').slice(0, 3).map(titleCase).join(' ');
+const P = (re, intent, slots) => ({ re, intent, slots });
+const COMMANDS = [
+  P(/^(?:do i have|have i got|are there|is there|kuna|nina) (?:any )?(?:new )?(?:friend requests?|maombi ya urafiki)$/, 'friends.check_requests'),
+  P(/^(?:how many (?:friend )?(?:suggestions?)(?: do i have| are there)?|mapendekezo mangapi)$/, 'friends.count_suggestions'),
+  P(/^how many (?:friend )?requests (?:have i sent|did i send)$/, 'friends.count_sent'),
+  P(/^(?:how many (?:friend )?requests do i have|nina maombi mangapi)$/, 'friends.count_requests'),
+  P(/^(?:read(?: me)?|nisomee|soma) (?:my )?(?:friends|marafiki)(?: wangu)?$/, 'friends.read_friends'),
+  P(/^(?:read(?: me)?|nisomee|soma) (?:my )?(?:friend requests|maombi(?: ya urafiki)?)$/, 'friends.read_requests'),
+  P(/^(?:show|open|find) (?:me )?people (?:you|i) may know$/, 'friends.open_tab', () => ({ tab: 'discover' })),
+  P(/^(?:cancel|withdraw) (?:my )?(?:friend )?request to (.+)$/, 'friends.cancel', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:accept|kubali) (?!all\b|yote\b)([a-z]+(?: [a-z]+)?)$/, 'friends.accept', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:decline|reject|kataa) (?!all\b|yote\b)([a-z]+(?: [a-z]+)?)$/, 'friends.decline', (m) => ({ name: cap(m[1]) })),
+  P(/^unfriend (.+)$/, 'friends.remove', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:add|ongeza) (.+?) (?:as (?:a |my )?friend|kama rafiki)$/, 'friends.add', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:search|look) for (?:a )?friend (?:called |named )?(.+)$/, 'friends.search', (m) => ({ query: cap(m[1]) })),
+  P(/^(?:show|list) (?:my )?pending orders$/, 'money.orders'),
+  P(/^(?!pesa\b|salio\b)([a-z]+) (?:imebaki|zimebaki) ngapi$/, 'duka.stock', (m) => ({ product: m[1] })),
+  P(/^(?:fungua|open|show) (?:my )?(?:akiba|savings(?: goals)?)(?: yangu)?$/, 'money.open_tab', () => ({ tab: 'goals' })),
+  P(/^(?:i want to )?(?:buy|nunua) (?:airtime|bundles)$/, 'money.open_tab', () => ({ tab: 'airtime' })),
+  P(/^how much (?:money )?have i received$/, 'money.received'),
+  P(/^nimetumia pesa ngapi leo$/, 'money.spent', () => ({ period: 'today' })),
+  P(/^(?:nani ananidai(?: pesa)?(?: za duka)?|nani ana deni langu)$/, 'duka.debts'),
+  P(/^add (?:a )?new product (.+?) selling price (\d+)$/, 'duka.add_product', (m) => ({ name: m[1], sell: Number(m[2]) })),
+  P(/^(?:read|nisomee|soma) (?:my )?(?:new messages|ujumbe mpya)$/, 'messages.read_new'),
+  P(/^read (?:my )?messages from (.+)$/, 'messages.read_from', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:open (?:the )?chat with|fungua mazungumzo na) (.+)$/, 'messages.open_chat', (m) => ({ name: cap(m[1]) })),
+  P(/^search (?:the )?chat (?:for|with) (.+)$/, 'messages.search_chat', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:how many groups (?:am i in|do i have)|niko (?:kwenye|na) vikundi vingapi)$/, 'groups.count'),
+  P(/^(?:how many members (?:are )?(?:in )?(?:this |the )?group|kikundi kina wanachama wangapi)$/, 'groups.member_count'),
+  P(/^(?:nani wamo (?:kwenye )?kikundi|show (?:the )?group members)$/, 'groups.members'),
+  P(/^create (?:a )?(?:new )?group (?:called |named )?(.+)$/, 'groups.create', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:open group|fungua kikundi) (.+)$/, 'groups.open', (m) => ({ name: cap(m[1]) })),
+  P(/^read (?:the )?(?:latest )?group messages$/, 'groups.read'),
+  P(/^(?:who posted a status|nani ameweka status)$/, 'status.who'),
+  P(/^(?:kuna status mpya|are there (?:any )?new status(?:es)?)$/, 'status.count'),
+  P(/^(?:i want to )?(?:post|create) a status$/, 'status.post_open'),
+  P(/^next status$/, 'status.next'), P(/^close (?:the )?status$/, 'status.close'), P(/^open vibes$/, 'status.vibes'),
+  P(/^show (?!my\b)([a-z]+) status$/, 'status.view', (m) => ({ name: cap(m[1]) })),
+  P(/^(?:turn on dark mode|washa hali ya giza)$/, 'settings.theme', () => ({ theme: 'dark' })),
+  P(/^(?:open|fungua) (?:mipangilio ya )?(privacy|faragha)(?: settings)?$/, 'settings.open_section', () => ({ section: 'privacy' })),
+  P(/^(?:turn off|zima) (read receipts|notifications|arifa)$/, 'settings.toggle', (m) => ({ state: 'off', name: m[1] })),
+  P(/^(?:play|cheza) (chess|trivia|crossword)$/, 'games.play', (m) => ({ game: m[1] })),
+  P(/^what is my (?:highest|best) score$/, 'games.best'), P(/^which games can i play$/, 'games.list')
+];
+function matchCommand(prepared) {
+  const t = prepared.trim().replace(/^(?:please|tafadhali) /, '');
+  for (const c of COMMANDS) {
+    const m = c.re.exec(t); if (!m) continue;
+    const slots = c.slots ? c.slots(m) : {};
+    if (!require('../voiceActions').buildPhrase(c.intent, slots)) continue;
+    return { matched: true, intent: c.intent, confidence: 0.95, slots, ui: c.intent, tool: { 'duka.debts': 'duka.unpaid_customers', 'duka.stock': 'duka.stock_lookup' }[c.intent] || null,
+      sensitive: /^duka\.(?:add_product)$/.test(c.intent), note: null, missing: [], ambiguous: false, candidates: [{ intent: c.intent, confidence: 0.95 }], prepared };
+  }
+  return null;
+}
+
+function recogniseExact(text, opts = {}) {
   const original = String(text == null ? '' : text).slice(0, 300);
   const prepared = nlp.prepare(original);
+  const command = matchCommand(nlp.normalize(original));
+  if (command) return Object.assign(command, { prepared, lang: opts.lang || null });
+  if (/ (?:thinking about|in life|story about) /.test(prepared)) return { matched: false, prepared };
   const scored = [];
   const nav = matchNavigation(original, prepared);
   if (nav) scored.push({ intent: nav.intent, weight: nav.weight, rule: nav });
