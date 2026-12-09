@@ -613,6 +613,19 @@ const REQUIRED_COLUMNS = [
 
 // ─── Tables that must exist (created if missing) ──────────────────────────────
 const REQUIRED_TABLES = [
+  // FIX: no migration created UserBlocks, so block / unblock / blocked list failed with "relation does not exist" whenever sync() could not build it.
+  {
+    name: 'UserBlocks',
+    sql: `CREATE TABLE IF NOT EXISTS "UserBlocks" (
+      "id" SERIAL PRIMARY KEY,
+      "blockerId" INTEGER NOT NULL,
+      "blockedId" INTEGER NOT NULL,
+      "reason" VARCHAR(300),
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      UNIQUE ("blockerId", "blockedId")
+    )`,
+  },
   {
     name: 'ModerationLogs',
     sql: `CREATE TABLE IF NOT EXISTS "ModerationLogs" (
