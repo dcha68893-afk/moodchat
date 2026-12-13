@@ -3,7 +3,7 @@
 const express = require('express');
 const router = express.Router();
 const asyncHandler = require('express-async-handler');
-const { Op } = require('sequelize');
+const { Op, fn, col, where: sqlWhere } = require('sequelize');
 const db = require('../models');
 // Models are registered on the db object only after the database initialises, which happens after the routes are
 // required. Destructuring them here captured `undefined` for good, so every route that touched Users or
@@ -28,19 +28,36 @@ function callerId(req) { return Number(req.user?.userId || req.user?.id) || null
 function configuredAdminIds() {
   return String(process.env.ADMIN_USER_IDS || '').split(',').map(v => Number(v.trim())).filter(Number.isFinite);
 }
+// FIX (reports never reached the admin / admin inbox 403): this file only knew an admin by users.role or ADMIN_USER_IDS, while the rest of the
+// backend (middleware/auth.js adminOnly, routes/contact.js, routes/money.js, authController login promotion) also identifies the admin by
+// ADMIN_EMAIL / ADMIN_USERNAME. An admin configured that way, or one whose token predates the role promotion, was not an admin HERE, so
+// getAdminUsers() came back empty (nobody was notified) and the inbox answered 403. Use the same rule everywhere.
+function envAdminMatch(u) {
+  if (!u) return false;
+  const ee = String(process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+  const eu = String(process.env.ADMIN_USERNAME || '').toLowerCase().trim();
+  const em = String(u.email || '').toLowerCase().trim();
+  const un = String(u.username || '').toLowerCase().trim();
+  return !!((ee && em && em === ee) || (eu && un && un === eu));
+}
 async function isAdmin(req) {
   const id = callerId(req);
   if (!id) return false;
   if (configuredAdminIds().includes(id)) return true;
-  const user = await Users.findByPk(id, { attributes: ['id', 'role'] }).catch(() => null);
-  return ['admin', 'superadmin', 'administrator'].includes(String(user?.role || '').toLowerCase());
+  if (['admin', 'superadmin', 'administrator'].includes(String(req.user?.role || '').toLowerCase()) || envAdminMatch(req.user)) return true;
+  const user = await Users.findByPk(id, { attributes: ['id', 'role', 'email', 'username'] }).catch(() => null);
+  return ['admin', 'superadmin', 'administrator'].includes(String(user?.role || '').toLowerCase()) || envAdminMatch(user);
 }
 async function getAdminUsers() {
   const ids = configuredAdminIds();
-  const where = ids.length
-    ? { [Op.or]: [{ role: { [Op.in]: ['admin', 'superadmin', 'administrator'] } }, { id: { [Op.in]: ids } }] }
-    : { role: { [Op.in]: ['admin', 'superadmin', 'administrator'] } };
-  return Users.findAll({ where, attributes: ['id', 'username', 'displayName', 'role'], order: [['id', 'ASC']] }).catch(() => []);
+  const ors = [{ role: { [Op.in]: ['admin', 'superadmin', 'administrator'] } }];
+  if (ids.length) ors.push({ id: { [Op.in]: ids } });
+  const ee = String(process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+  const eu = String(process.env.ADMIN_USERNAME || '').toLowerCase().trim();
+  if (ee) ors.push(sqlWhere(fn('lower', col('email')), ee));
+  if (eu) ors.push(sqlWhere(fn('lower', col('username')), eu));
+  return Users.findAll({ where: { [Op.or]: ors }, attributes: ['id', 'username', 'displayName', 'role'], order: [['id', 'ASC']] })
+    .catch((e) => { console.warn('[Admin] getAdminUsers failed:', e.message); return []; });
 }
 
 router.post('/reports', asyncHandler(async (req, res) => {
@@ -158,6 +175,9 @@ router.get('/whatsapp', asyncHandler(async (req, res) => {
    ===================================================================== */
 const PR_CATEGORIES = ['scam','harassment','bias','hate_speech','spam','inappropriate_content','fake_account','payment_issue','bug','error','other'];
 let _prPromise = null;
+let _prCols = null;
+// Columns are read from pg_attribute via to_regclass('problem_reports'): that resolves the table exactly the way the INSERT does (search_path). The old
+// information_schema query was pinned to current_schema(), so a table living in another schema looked "missing" and every report returned 500.
 // FIX (admin "Internal server error" on every report screen):
 //  - The old version ran ~15 ALTER TABLE statements on EVERY concurrent first request (the admin UI fires 4-16 requests at once),
 //    and did not cache until all of them finished: parallel DDL deadlocks / races, and any single failure (for example a table owned
@@ -182,13 +202,18 @@ async function ensureProblemReports() {
       attachments: "JSONB NOT NULL DEFAULT '[]'::jsonb", messageRef: 'JSONB',
     };
     // Throws (-> retried on the next request) only if we cannot even read the schema.
-    const [cols] = await sequelize.query(`SELECT column_name FROM information_schema.columns WHERE table_name='problem_reports' AND table_schema=current_schema()`);
+    const [cols] = await sequelize.query(`SELECT a.attname AS column_name FROM pg_attribute a WHERE a.attrelid = to_regclass('problem_reports') AND a.attnum > 0 AND NOT a.attisdropped`);
     const have = new Set(cols.map(c => c.column_name));
     if (!have.size) throw new Error('problem_reports table is missing and could not be created');
     for (const [name, ddl] of Object.entries(wanted)) {
       if (!have.has(name)) await step('add ' + name, `ALTER TABLE problem_reports ADD COLUMN IF NOT EXISTS "${name}" ${ddl}`);
     }
     await step('index', `CREATE INDEX IF NOT EXISTS problem_reports_status_idx ON problem_reports (status, "createdAt" DESC)`);
+    // Remember which columns REALLY exist now (an ALTER can be refused, e.g. table owned by another DB role) so the INSERT never names a missing one.
+    try {
+      const [cols2] = await sequelize.query(`SELECT a.attname AS column_name FROM pg_attribute a WHERE a.attrelid = to_regclass('problem_reports') AND a.attnum > 0 AND NOT a.attisdropped`);
+      _prCols = new Set(cols2.map(c => c.column_name));
+    } catch (_) { _prCols = have; }
     return sequelize;
   })().catch(e => { _prPromise = null; throw e; });
   return _prPromise;
@@ -293,23 +318,47 @@ router.post('/problem-reports', asyncHandler(async (req, res) => {
     if (!targetUser) return res.status(400).json({ success:false, message:'The tagged user could not be found' });
   }
   const db = await ensureProblemReports();
-  const [rows] = await db.query(
-    `INSERT INTO problem_reports ("reporterId",category,module,subject,details,"targetUserId","targetRef",attachments,"messageRef")
-     VALUES (:reporterId,:category,:moduleName,:subject,:details,:targetUserId,:targetRef,CAST(:attachments AS jsonb),CAST(:messageRef AS jsonb)) RETURNING id`,
-    { replacements: { reporterId, category, moduleName, subject, details, targetUserId, targetRef, attachments: JSON.stringify(attachments), messageRef: messageRef ? JSON.stringify(messageRef) : null } });
-  const reportId = rows[0].id;
+  const cols = _prCols || new Set(['reporterId','category','module','subject','details','targetUserId','targetRef','attachments','messageRef']);
+  // FIX (report answered "Internal server error" and never stored): the INSERT always named attachments + messageRef. If those columns could not be
+  // added to the live table, every report failed and nothing was ever saved. Evidence is now folded into the text when a column is missing, and a
+  // minimal insert is the last resort, so a report is never thrown away just because of table drift.
+  let storedDetails = details;
+  if (!cols.has('attachments') && attachments.length) storedDetails += '\n\n[Attachments]\n' + attachments.map(a => `${a.name}: ${a.url}`).join('\n');
+  if (!cols.has('messageRef') && messageRef) storedDetails += '\n\n[Reported message]\n' + JSON.stringify(messageRef);
+  storedDetails = storedDetails.slice(0, 20000);
+  const insertReport = async (onlyCore) => {
+    const names = [], vals = [], reps = {};
+    const put = (name, value, cast) => {
+      if (!cols.has(name)) return;
+      names.push(`"${name}"`); vals.push(cast ? `CAST(:v_${name} AS ${cast})` : `:v_${name}`); reps['v_' + name] = value;
+    };
+    put('reporterId', reporterId); put('category', category); put('details', storedDetails);
+    if (!onlyCore) {
+      put('module', moduleName); put('subject', subject); put('targetUserId', targetUserId); put('targetRef', targetRef);
+      put('attachments', JSON.stringify(attachments), 'jsonb'); put('messageRef', messageRef ? JSON.stringify(messageRef) : null, 'jsonb');
+    }
+    const [r] = await db.query(`INSERT INTO problem_reports (${names.join(',')}) VALUES (${vals.join(',')}) RETURNING id`, { replacements: reps });
+    return r[0].id;
+  };
+  let reportId;
+  try { reportId = await insertReport(false); }
+  catch (e1) {
+    console.error('[Admin] problem report full insert failed, retrying with core columns only:', { code: e1?.original?.code || e1?.parent?.code, message: e1?.message });
+    reportId = await insertReport(true);
+  }
   const admins = await getAdminUsers();
+  if (!admins.length) console.warn(`[Admin] problem report #${reportId} saved but NO admin account could be resolved - set ADMIN_EMAIL / ADMIN_USERNAME / ADMIN_USER_IDS or give an account role=admin`);
   await Promise.allSettled(admins.map(a => prNotify(a.id, 'system', 'New problem report',
     `${category.replace(/_/g,' ')} reported in ${moduleName}.`, { reportId, category, module: moduleName, kind: 'problem_report' })));
   return res.status(201).json({ success:true, data:{ id: reportId } });
   } catch (error) {
     console.error('[Admin] problem report submission failed', {
-      requestId, reporterId: callerId(req), name: error?.name, message: error?.message, stack: error?.stack
+      requestId, reporterId: callerId(req), name: error?.name, pgCode: error?.original?.code || error?.parent?.code, message: error?.message, stack: error?.stack
     });
     return res.status(500).json({
       success:false,
-      message:'Internal server error',
-      code:'INTERNAL_SERVER_ERROR',
+      message:'We could not save your report right now. Please try again in a moment.',
+      code:'REPORT_STORE_FAILED',
       requestId
     });
   }
