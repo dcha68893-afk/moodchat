@@ -348,21 +348,51 @@ class AuthService {
         // sign-in that hit this gap — otherwise a user created before this
         // fix stays stuck showing "User" forever, even after the fix ships.
         if (!user.firstName && !user.lastName && (googleGivenName || googleFamilyName)) {
-          updates.firstName = googleGivenName;
-          updates.lastName = googleFamilyName;
+          updates.firstName = googleGivenName ? String(googleGivenName).trim().slice(0, 50) : null;
+          updates.lastName = googleFamilyName ? String(googleFamilyName).trim().slice(0, 50) : null;
         }
         await user.update(updates);
       } else {
-        // Derive a unique username from the Google profile since Necpa
-        // requires one; fall back to appending part of the Google id on collision.
-        const base = (googleGivenName || payload.name || email.split('@')[0])
-          .toLowerCase().replace(/[^a-z0-9_]/g, '') || (email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') || 'user');
+        // Derive a unique username from the Google profile since Necpa requires one.
+        // FIX (google-signin-rejects-short-names): the Users model only accepts usernames that are
+        // 3-50 characters of [a-zA-Z0-9_]. The old code lower-cased the Google first name and stripped
+        // everything else, so a short name ("Al", "Jo", "Li"), a name written in a non-Latin script
+        // ("王", "أحمد") or an accented name that collapsed to 1-2 letters produced a username
+        // below 3 characters and Sequelize rejected the whole sign-in with "Username must be between 3
+        // and 50 characters". A Google account must NEVER be refused because of how its name looks, so
+        // the username is now built defensively: sanitised, padded up to the minimum, capped below the
+        // maximum, and made unique. The person's real name is still kept in firstName/lastName.
+        const USERNAME_MIN = 3;
+        const USERNAME_MAX = 50;
+        const cleanUsernamePart = (value) => String(value || '')
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')      // "Jóse" -> "Jose"
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '');
+        const emailLocal = cleanUsernamePart(email.split('@')[0]);
+        let base = cleanUsernamePart(googleGivenName)
+          || cleanUsernamePart(payload.name)
+          || emailLocal;
+        // Too short (e.g. "al")? Extend it with the e-mail name, then with random characters.
+        if (base.length < USERNAME_MIN && emailLocal && !base.includes(emailLocal)) {
+          base = emailLocal.startsWith(base) ? emailLocal : (base + emailLocal);
+        }
+        if (base.length < USERNAME_MIN) {
+          base = (base || 'user') + crypto.randomBytes(3).toString('hex');
+        }
+        // Leave room for a collision suffix (up to 7 characters) under the 50-character column limit.
+        base = base.slice(0, USERNAME_MAX - 8);
+        if (base.length < USERNAME_MIN) base = base + crypto.randomBytes(3).toString('hex');
+
         let username = base;
         let suffix = 0;
         // eslint-disable-next-line no-await-in-loop
         while (await this.User.findOne({ where: { username } })) {
           suffix += 1;
-          username = `${base}${suffix}${crypto.randomBytes(1).toString('hex')}`;
+          username = `${base}${suffix}${crypto.randomBytes(1).toString('hex')}`.slice(0, USERNAME_MAX);
+          if (suffix > 25) {
+            username = `${base}${crypto.randomBytes(3).toString('hex')}`.slice(0, USERNAME_MAX);
+          }
         }
 
         // The model requires a password column; Google-only accounts get a
@@ -373,8 +403,8 @@ class AuthService {
           username,
           email,
           password: randomPassword, // hashed by the model's beforeCreate hook
-          firstName: googleGivenName,
-          lastName: googleFamilyName,
+          firstName: googleGivenName ? String(googleGivenName).trim().slice(0, 50) : null,
+          lastName: googleFamilyName ? String(googleFamilyName).trim().slice(0, 50) : null,
           avatar: payload.picture || `https://ui-avatars.com/api/?name=${encodeURIComponent(username)}&background=random&color=fff`,
           isActive: true,
           isVerified: true,
