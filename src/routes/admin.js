@@ -4,7 +4,24 @@ const express = require('express');
 const router = express.Router();
 const asyncHandler = require('express-async-handler');
 const { Op } = require('sequelize');
-const { MessageReport, Users, Notification } = require('../models');
+const db = require('../models');
+// Models are registered on the db object only after the database initialises, which happens after the routes are
+// required. Destructuring them here captured `undefined` for good, so every route that touched Users or
+// MessageReport threw "Cannot read properties of undefined" (HTTP 500) - including the whole admin inbox.
+// These accessors resolve the model on each call instead.
+function lazyModel(name) {
+  return new Proxy({}, {
+    get(_t, prop) {
+      const m = db[name] || (db.models && db.models[name]);
+      if (!m) throw new Error(name + ' model is not loaded yet');
+      const v = m[prop];
+      return typeof v === 'function' ? v.bind(m) : v;
+    }
+  });
+}
+const MessageReport = lazyModel('MessageReport');
+const Users = lazyModel('Users');
+const Notification = lazyModel('Notification');
 const messageDeliveryService = require('../services/messageDeliveryService');
 
 function callerId(req) { return Number(req.user?.userId || req.user?.id) || null; }
@@ -78,8 +95,11 @@ router.get('/reports', asyncHandler(async (req, res) => {
 router.patch('/reports/:id', asyncHandler(async (req, res) => {
   const adminId = callerId(req);
   if (!(await isAdmin(req))) return res.status(403).json({ success:false, message:'Admin access required' });
+  // Number('abc') is NaN and was sent to Postgres as the identifier "nan" -> HTTP 500. A non-numeric id is just not a report.
+  const reportId = Number(req.params.id);
+  if (!Number.isInteger(reportId) || reportId < 1) return res.status(404).json({ success:false, message:'Report not found' });
   await ensureMessageReports().catch(() => {});
-  const report = await MessageReport.findByPk(Number(req.params.id));
+  const report = await MessageReport.findByPk(reportId);
   if (!report) return res.status(404).json({ success:false, message:'Report not found' });
   const status = ['pending','reviewed','actioned','dismissed'].includes(String(req.body?.status)) ? String(req.body.status) : null;
   if (!status) return res.status(400).json({ success:false, message:'Invalid report status' });
@@ -333,8 +353,10 @@ router.patch('/problem-reports/:id', asyncHandler(async (req, res) => {
   const action = String(req.body?.action || '');
   if (!['warn','suspend','remove','dismiss','respond','remove_message'].includes(action)) return res.status(400).json({ success:false, message:'Invalid action' });
   const note = String(req.body?.message || '').slice(0, 2000);
+  const prId = Number(req.params.id);
+  if (!Number.isInteger(prId) || prId < 1) return res.status(404).json({ success:false, message:'Report not found' });
   const db = await ensureProblemReports();
-  const [reportRows] = await db.query(`SELECT * FROM problem_reports WHERE id=:id`, { replacements:{ id:Number(req.params.id) } });
+  const [reportRows] = await db.query(`SELECT * FROM problem_reports WHERE id=:id`, { replacements:{ id:prId } });
   const report = reportRows[0];
   if (!report) return res.status(404).json({ success:false, message:'Report not found' });
 

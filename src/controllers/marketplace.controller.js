@@ -1857,8 +1857,12 @@ class MarketplaceController {
         try {
             if (req.user?.role !== 'admin') return next(new AppError('Admin only', 403));
             // Mark all their listings inactive
+            // The route is declared as /admin/sellers/:userId/ban, but this read req.params.sellerId (always undefined), so every
+            // ban attempt died with 'WHERE parameter "seller_id" has invalid "undefined" value' (HTTP 500).
+            const sellerId = req.params.userId || req.params.sellerId || req.params.id;
+            if (!sellerId) return next(new AppError('Seller id is required', 400));
             const T = Model.Tool;
-            if (T) await T.update({ status:'inactive', available:false }, { where: { sellerId: req.params.sellerId } });
+            if (T) await T.update({ status:'inactive', available:false }, { where: { sellerId } });
             return ok(res, null, 'Seller banned');
         } catch(e) { err(next, e, 'adminBanSeller'); }
     }

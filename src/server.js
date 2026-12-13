@@ -5188,10 +5188,19 @@ class Application {
             // setting got a 500 instead of a 403). Use whichever of the two is
             // a valid numeric HTTP error code.
             const dbDown = require('./utils/dbErrors').isDbUnavailable(err);
-            const status = dbDown ? 503 : ([err.statusCode, err.status].find((v) => Number.isInteger(v) && v >= 400 && v <= 599) || 500);
+            // A malformed id/number/date/enum in the request (e.g. /admin/products/abc/approve against a UUID column) surfaces as a
+            // Postgres data-exception (SQLSTATE class 22) and used to come back as a bare 500 "Internal server error" - which is
+            // what the admin screens showed. It is the caller's mistake, so answer 400 (validation / unique clashes 400 / 409).
+            // The original error is still logged above.
+            const pgCode = String((err && (err.parent && err.parent.code || err.original && err.original.code || err.code)) || '');
+            let clientStatus = null, clientMessage = null;
+            if (!dbDown && /^22[0-9A-Z]{3}$/.test(pgCode) && (err.name === 'SequelizeDatabaseError' || err.parent || err.original)) { clientStatus = 400; clientMessage = 'Invalid value in request'; }
+            else if (!dbDown && err && err.name === 'SequelizeUniqueConstraintError') { clientStatus = 409; clientMessage = 'That record already exists'; }
+            else if (!dbDown && err && err.name === 'SequelizeValidationError') { clientStatus = 400; clientMessage = (err.errors && err.errors[0] && err.errors[0].message) || 'Invalid value in request'; }
+            const status = dbDown ? 503 : (clientStatus || [err.statusCode, err.status].find((v) => Number.isInteger(v) && v >= 400 && v <= 599) || 500);
             if (dbDown) res.setHeader('Retry-After', '5');
-            const message = dbDown ? 'Service temporarily unavailable' : (status === 500 ? 'Internal server error' : err.message);
-            const code = dbDown ? 'DB_UNAVAILABLE' : (err.code || (status === 500 ? 'INTERNAL_SERVER_ERROR' : 'HTTP_ERROR'));
+            const message = dbDown ? 'Service temporarily unavailable' : (clientMessage || (status === 500 ? 'Internal server error' : err.message));
+            const code = dbDown ? 'DB_UNAVAILABLE' : (clientStatus ? 'INVALID_REQUEST' : (err.code || (status === 500 ? 'INTERNAL_SERVER_ERROR' : 'HTTP_ERROR')));
             
             return res.status(status).json({
                 success: false,

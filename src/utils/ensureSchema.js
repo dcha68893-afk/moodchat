@@ -163,6 +163,22 @@ const REQUIRED_COLUMNS = [
     table: 'marketplace_orders', column: 'updatedAt',
     sql: `ALTER TABLE "marketplace_orders" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()`,
   },
+  // Order.js declares invoice_number / invoice_token / invoice_issued_at, but no migration or repair ever
+  // added them to marketplace_orders (the CREATE TABLE below does not either). Every query that selects the
+  // model's full column list - e.g. the admin Orders screen (adminGetOrders) - failed with
+  // 'column "invoice_number" does not exist' (HTTP 500). UNIQUE is inline so it is only created with the column.
+  {
+    table: 'marketplace_orders', column: 'invoice_number',
+    sql: `ALTER TABLE IF EXISTS "marketplace_orders" ADD COLUMN IF NOT EXISTS "invoice_number" VARCHAR(40) UNIQUE`,
+  },
+  {
+    table: 'marketplace_orders', column: 'invoice_token',
+    sql: `ALTER TABLE IF EXISTS "marketplace_orders" ADD COLUMN IF NOT EXISTS "invoice_token" VARCHAR(64) UNIQUE`,
+  },
+  {
+    table: 'marketplace_orders', column: 'invoice_issued_at',
+    sql: `ALTER TABLE IF EXISTS "marketplace_orders" ADD COLUMN IF NOT EXISTS "invoice_issued_at" TIMESTAMP WITH TIME ZONE`,
+  },
   {
     table: 'marketplace_reviews', column: 'createdAt',
     sql: `ALTER TABLE "marketplace_reviews" ADD COLUMN IF NOT EXISTS "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()`,
@@ -1225,6 +1241,9 @@ const REQUIRED_TABLES = [
       "tracking_number"  VARCHAR(255),
       "notes"            TEXT,
       "metadata"         JSONB DEFAULT '{}',
+      "invoice_number"   VARCHAR(40) UNIQUE,
+      "invoice_token"    VARCHAR(64) UNIQUE,
+      "invoice_issued_at" TIMESTAMP WITH TIME ZONE,
       "createdAt"        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
       "updatedAt"        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
     )`,
