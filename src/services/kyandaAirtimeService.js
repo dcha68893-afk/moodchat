@@ -12,10 +12,10 @@ const NETWORKS = Object.freeze({
 });
 
 function normalizeKenyanPhone(value) {
-  let digits = String(value || '').replace(/\\D/g, '');
-  if (/^0[17]\\d{8}$/.test(digits)) return digits;
-  if (/^254[17]\\d{8}$/.test(digits)) return '0' + digits.slice(3);
-  if (/^[17]\\d{8}$/.test(digits)) return '0' + digits;
+  let digits = String(value || '').replace(/\D/g, '');
+  if (/^0[17]\d{8}$/.test(digits)) return digits;
+  if (/^254[17]\d{8}$/.test(digits)) return '0' + digits.slice(3);
+  if (/^[17]\d{8}$/.test(digits)) return '0' + digits;
   throw Object.assign(new Error('Enter a valid Kenyan mobile number'), { code: 'KYANDA_INVALID_PHONE' });
 }
 
@@ -26,12 +26,12 @@ function sign(value, secret) {
 function settings() {
   const merchantId = String(process.env.KYANDA_MERCHANT_ID || '').trim();
   const apiKey = String(process.env.KYANDA_API_KEY || '').trim();
-  const baseUrl = String(process.env.KYANDA_BASE_URL || '').trim().replace(/\\/+$/, '');
+  const baseUrl = String(process.env.KYANDA_BASE_URL || '').trim().replace(/\/+$/, '');
   if (!merchantId || !apiKey || !baseUrl || !process.env.KYANDA_INITIATOR_PHONE) {
     throw Object.assign(new Error('Kyanda API is not configured'), { statusCode: 503, code: 'KYANDA_NOT_CONFIGURED' });
   }
   const initiatorPhone = normalizeKenyanPhone(process.env.KYANDA_INITIATOR_PHONE);
-  if (!/^https:\\/\\//i.test(baseUrl) && !/^http:\\/\\/sandbox\\.kyanda\\.io(?::\\d+)?$/i.test(baseUrl)) {
+  if (!/^https:\/\//i.test(baseUrl) && !/^http:\/\/sandbox\.kyanda\.io(?::\d+)?$/i.test(baseUrl)) {
     throw Object.assign(new Error('Kyanda API base URL must use HTTPS (sandbox exception only)'), { statusCode: 503, code: 'KYANDA_BAD_BASE_URL' });
   }
   return { merchantId, apiKey, baseUrl, initiatorPhone };
