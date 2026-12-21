@@ -11,7 +11,7 @@ module.exports = (sequelize, DataTypes) => {
     description:        { type: DataTypes.STRING(255), allowNull: false },
     stkReference:       { type: DataTypes.STRING(12), field: 'stk_reference' },
     stkDesc:            { type: DataTypes.STRING(13), field: 'stk_desc' },
-    payerUserId:        { type: DataTypes.INTEGER, allowNull: false, field: 'payer_user_id' },
+    payerUserId:        { type: DataTypes.INTEGER, allowNull: true, field: 'payer_user_id' },
     payerPhone:         { type: DataTypes.STRING(20), allowNull: false, field: 'payer_phone' },
     amount:             { type: DataTypes.DECIMAL(15, 2), allowNull: false },
     currency:           { type: DataTypes.STRING(10), defaultValue: 'KES' },

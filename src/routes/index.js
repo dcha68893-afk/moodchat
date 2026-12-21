@@ -27,6 +27,7 @@ const IGNORED_FILES = new Set(['index.js', '.DS_Store', 'Thumbs.db', 'chatsParti
 // ===== PUBLIC PATHS (No authentication required) =====
 // NOTE: app.js mounts this router at /api, so paths here must NOT include /api prefix
 const PUBLIC_PATHS = [
+  '/airtime',
   '/auth/login',
   '/auth/register',
   '/auth/google',

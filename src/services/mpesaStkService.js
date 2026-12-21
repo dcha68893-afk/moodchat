@@ -312,8 +312,9 @@ async function initiate(o) {
   if (!description) throw new StkError('Payment description is required so the customer knows what they are paying for.', 500, 'STK_NO_DESCRIPTION');
   const amount = Math.ceil(Number(o.amount));
   if (!Number.isFinite(amount) || amount < 1) throw new StkError('Invalid payment amount.', 400, 'BAD_AMOUNT');
-  const payerUserId = Number(o.payer && o.payer.userId);
-  if (!payerUserId) throw new StkError('Authentication required.', 401, 'NO_PAYER');
+  const payerUserId = Number(o.payer && o.payer.userId) || null;
+  const guestAirtime = o.guestAirtime === true && o.module === 'airtime' && !payerUserId;
+  if (!payerUserId && !guestAirtime) throw new StkError('Authentication required.', 401, 'NO_PAYER');
   const phone = normalizePhone(o.payer.phone);
 
   // Idempotency / duplicate-prompt guard
