@@ -22,10 +22,11 @@ router.post('/worker/claim',requireBingwaWorker,async(req,res,next)=>{try{
  const claimed=await T.findByPk(t.id);return res.json({success:true,data:{transaction:{id:claimed.id,serviceType:claimed.serviceType,recipientPhone:claimed.recipientPhone,bundleName:claimed.bundleName,bundleQuantity:claimed.bundleQuantity,bundleUnit:claimed.bundleUnit,bundleValidity:claimed.bundleValidity,faceValue:claimed.faceValue},workerId}});
 }catch(e){next(e);}});
 router.post('/worker/result',requireBingwaWorker,async(req,res,next)=>{try{
- const id=String(req.body?.transactionId||''),outcome=String(req.body?.outcome||''),proof=String(req.body?.ussdConfirmation||'').trim().slice(0,1000);
- if(!id||!['delivered','uncertain','failed'].includes(outcome))return res.status(400).json({success:false,message:'Valid transactionId and outcome are required'});
+ const id=String(req.body?.transactionId||''),workerId=String(req.body?.workerId||'').slice(0,80),outcome=String(req.body?.outcome||''),proof=String(req.body?.ussdConfirmation||'').trim().slice(0,1000);
+ if(!id||!workerId||!['delivered','uncertain','failed'].includes(outcome))return res.status(400).json({success:false,message:'Valid transactionId, workerId and outcome are required'});
  const t=await T.findByPk(id);if(!t)return res.status(404).json({success:false,message:'Transaction not found'});
  if(t.status!=='fulfilling')return res.status(409).json({success:false,message:'Transaction is not currently claimed'});
+ if(String(t.metadata?.bingwaWorkerId||'')!==workerId)return res.status(403).json({success:false,message:'This transaction is assigned to another worker'});
  if(outcome==='delivered'&&!proof)return res.status(400).json({success:false,message:'USSD delivery confirmation is required'});
  const delivered=outcome==='delivered';
  await t.update({status:delivered?'success':'refund_required',providerStatus:delivered?'worker_confirmed_delivery':'worker_'+outcome,fulfilledAt:delivered?new Date():null,failureReason:delivered?null:(outcome==='uncertain'?'USSD result is uncertain; manual review required':'Bingwa purchase failed; refund review required'),profit:delivered?r2(Number(t.sellPrice)-Number(t.costPrice||t.faceValue)):t.profit,metadata:{...(t.metadata||{}),bingwaWorkerResult:{outcome,ussdConfirmation:proof,reportedAt:new Date().toISOString()}}});
