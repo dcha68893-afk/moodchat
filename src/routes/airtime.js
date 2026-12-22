@@ -1,6 +1,16 @@
 'use strict';
 const express=require('express'),crypto=require('crypto');const {Op}=require('sequelize');const {authenticateToken}=require('../middleware/auth');const db=require('../models');const stk=require('../services/mpesaStkService');const router=express.Router();const T=db.AirtimeTransaction;
-const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLowerCase()==='true',markup=()=>Math.max(0,Number(process.env.BINGWA_MARKUP_PERCENT||0));
+const workerToken=()=>String(process.env.BINGWA_WORKER_TOKEN||'');
+const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLowerCase()==='true'&&workerToken().length>=32;
+const markup=()=>Math.max(0,Number(process.env.BINGWA_MARKUP_PERCENT||0));
+function requireBingwaWorker(req,res,next){
+ const expected=workerToken();
+ const supplied=String(req.get('x-bingwa-worker-token')||req.get('authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+ if(!workerEnabled()||expected.length<32||supplied.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))){
+  return res.status(401).json({success:false,message:'Bingwa worker is not authorized or is disabled.'});
+ }
+ return next();
+}
 const BINGWA_CATALOG = Object.freeze([
  {sku:'saf-1gb-1h',name:'1 GB · 1 hour',quantity:1,unit:'GB',validity:'1 hour',costPrice:20},
  {sku:'saf-250mb-24h',name:'250 MB · 24 hours',quantity:250,unit:'MB',validity:'24 hours',costPrice:20},
