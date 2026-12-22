@@ -12,6 +12,31 @@ router.post('/callback',async(req,res)=>{try{const b=req.body||{},id=b.requestId
 router.post(['/mpesa/callback','/pay-callback'],async(req,res)=>{try{const b=req.body?.Body?.stkCallback||req.body||{},code=b.ResultCode??b.result_code,id=b.CheckoutRequestID,t=id?await T?.findOne({where:{mpesaCheckoutId:id}}):null;if(t){if(code===0||code==='0'){const amt=b.CallbackMetadata?.Item?.find(x=>x.Name==='Amount')?.Value,ref=b.CallbackMetadata?.Item?.find(x=>x.Name==='MpesaReceiptNumber')?.Value;if(['success','refunded'].includes(t.status))return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});if(amt!=null&&Math.abs(Number(amt)-Number(t.sellPrice))>.5)await t.update({status:'refund_required',failureReason:'M-Pesa amount mismatch'});else{await t.update({status:'paid',paymentRef:ref||id,paidAt:new Date()});await fulfill(t);}}else if(code!=null)await t.update({status:'failed',failureReason:b.ResultDesc||'M-Pesa payment was not completed'});}}catch(e){console.error('[airtime] M-Pesa callback',e.message);}return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});});
 router.post('/provider/callback',async(req,res)=>{try{const b=req.body||{},id=b.requestId||b.transactionId,t=id?await T?.findOne({where:{providerRequestId:id}}):null;if(t){const s=String(b.status||'').toLowerCase(),ok=['success','delivered','complete','completed'].includes(s),bad=['failed','rejected','cancelled','canceled'].includes(s);await t.update({status:ok?'success':bad?'refund_required':t.status,providerStatus:b.status||null,fulfilledAt:ok?new Date():t.fulfilledAt,failureReason:bad?(b.description||b.errorMessage||'Provider delivery failed'):t.failureReason,profit:ok?r2(Number(t.sellPrice)-Number(t.costPrice||t.faceValue)):t.profit,metadata:{...(t.metadata||{}),provider_callback:b}});}}catch(e){console.error('[airtime] provider callback',e.message);}res.status(200).json({ok:true});});
 
+// Device-side Bingwa worker API. The Android worker must use the agent SIM and report the actual USSD confirmation.
+function requireBingwaWorker(req,res,next){
+ const expected=String(process.env.BINGWA_WORKER_TOKEN||''), supplied=String(req.get('x-bingwa-worker-token')||'');
+ if(!expected||!supplied||expected.length!==supplied.length||!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(supplied)))return res.status(401).json({success:false,message:'Worker authentication failed'});
+ if(!workerEnabled())return res.status(503).json({success:false,message:'Bingwa worker is disabled'});
+ next();
+}
+router.post('/worker/claim',requireBingwaWorker,async(req,res,next)=>{try{
+ const workerId=String(req.body?.workerId||'').slice(0,80);if(!workerId)return res.status(400).json({success:false,message:'workerId is required'});
+ const t=await T.findOne({where:{status:'paid',provider:'bingwa_sokoni'},order:[['createdAt','ASC']]});
+ if(!t)return res.status(204).end();
+ const [changed]=await T.update({status:'fulfilling',providerStatus:'claimed_by_worker',metadata:{...(t.metadata||{}),bingwaWorkerId:workerId,workerClaimedAt:new Date().toISOString()}},{where:{id:t.id,status:'paid',provider:'bingwa_sokoni'}});
+ if(!changed)return res.status(204).end();
+ const claimed=await T.findByPk(t.id);return res.json({success:true,data:{transaction:{id:claimed.id,serviceType:claimed.serviceType,recipientPhone:claimed.recipientPhone,bundleName:claimed.bundleName,bundleQuantity:claimed.bundleQuantity,bundleUnit:claimed.bundleUnit,bundleValidity:claimed.bundleValidity,faceValue:claimed.faceValue},workerId}});
+}catch(e){next(e);}});
+router.post('/worker/result',requireBingwaWorker,async(req,res,next)=>{try{
+ const id=String(req.body?.transactionId||''),outcome=String(req.body?.outcome||''),proof=String(req.body?.ussdConfirmation||'').trim().slice(0,1000);
+ if(!id||!['delivered','uncertain','failed'].includes(outcome))return res.status(400).json({success:false,message:'Valid transactionId and outcome are required'});
+ const t=await T.findByPk(id);if(!t)return res.status(404).json({success:false,message:'Transaction not found'});
+ if(t.status!=='fulfilling')return res.status(409).json({success:false,message:'Transaction is not currently claimed'});
+ if(outcome==='delivered'&&!proof)return res.status(400).json({success:false,message:'USSD delivery confirmation is required'});
+ const delivered=outcome==='delivered';
+ await t.update({status:delivered?'success':'refund_required',providerStatus:delivered?'worker_confirmed_delivery':'worker_'+outcome,fulfilledAt:delivered?new Date():null,failureReason:delivered?null:(outcome==='uncertain'?'USSD result is uncertain; manual review required':'Bingwa purchase failed; refund review required'),profit:delivered?r2(Number(t.sellPrice)-Number(t.costPrice||t.faceValue)):t.profit,metadata:{...(t.metadata||{}),bingwaWorkerResult:{outcome,ussdConfirmation:proof,reportedAt:new Date().toISOString()}}});
+ return res.json({success:true,data:{transactionId:t.id,status:delivered?'success':'refund_required'}});
+}catch(e){next(e);}});
 const guestHash=v=>crypto.createHash('sha256').update(String(v||'')).digest('hex');
 const guestRateLimit=new Map();
 function guestThrottle(req,res,next){const k=String(req.ip||'unknown'),now=Date.now(),a=guestRateLimit.get(k)||[];const live=a.filter(t=>now-t<60000);if(live.length>=8)return res.status(429).json({success:false,message:'Too many purchase attempts. Please wait a minute.'});live.push(now);guestRateLimit.set(k,live);next();}
