@@ -102,15 +102,20 @@ async function accessToken(base, key, secret) {
 function darajaSettings(profile) {
   const prod = isProd();
   const game = profile === 'game';
-  const shortcode = (game ? (process.env.MPESA_GAME_SHORTCODE || process.env.MPESA_SHORTCODE) : (process.env.MPESA_SHORTCODE || process.env.MPESA_GAME_SHORTCODE)) || (prod ? '' : '174379');
-  const passkey = (game ? (process.env.MPESA_GAME_PASSKEY || process.env.MPESA_PASSKEY) : (process.env.MPESA_PASSKEY || process.env.MPESA_GAME_PASSKEY)) ||
-    (prod ? '' : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919');
+  const airtime = profile === 'airtime';
+  const shortcode = airtime
+    ? (process.env.MPESA_AIRTIME_SHORTCODE || process.env.MPESA_SHORTCODE || '')
+    : (game ? (process.env.MPESA_GAME_SHORTCODE || process.env.MPESA_SHORTCODE) : (process.env.MPESA_SHORTCODE || process.env.MPESA_GAME_SHORTCODE)) || (prod ? '' : '174379');
+  const passkey = airtime
+    ? (process.env.MPESA_AIRTIME_PASSKEY || process.env.MPESA_PASSKEY || '')
+    : (game ? (process.env.MPESA_GAME_PASSKEY || process.env.MPESA_PASSKEY) : (process.env.MPESA_PASSKEY || process.env.MPESA_GAME_PASSKEY)) ||
+      (prod ? '' : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919');
   return {
     prod, shortcode, passkey,
     key: process.env.MPESA_CONSUMER_KEY || '', secret: process.env.MPESA_CONSUMER_SECRET || '',
     base: prod ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke',
-    txType: process.env.MPESA_TRANSACTION_TYPE || 'CustomerPayBillOnline',
-    partyB: process.env.MPESA_PARTY_B || shortcode,
+    txType: airtime ? (process.env.MPESA_AIRTIME_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline') : (process.env.MPESA_TRANSACTION_TYPE || 'CustomerPayBillOnline'),
+    partyB: airtime ? (process.env.MPESA_AIRTIME_PARTY_B || shortcode) : (process.env.MPESA_PARTY_B || shortcode),
   };
 }
 
