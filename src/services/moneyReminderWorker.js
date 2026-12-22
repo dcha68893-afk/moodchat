@@ -100,7 +100,7 @@ async function tick(slotIdx) {
         // Use a positional bind rather than Sequelize's :name replacement syntax.
         // This prevents a literal colon from reaching PostgreSQL on configurations that do not
         // process named replacements for raw queries.
-        const lockKey = 7700000000 + (Number(String(c0.id).replace(/\\D/g, '').slice(0, 8)) || 0);
+        const lockKey = 7700000000 + (Number(String(c0.id).replace(/\D/g, '').slice(0, 8)) || 0);
         const [[lock]] = await d.sequelize.query(
           'SELECT pg_try_advisory_xact_lock($1) AS ok',
           { bind: [lockKey], transaction: t }
