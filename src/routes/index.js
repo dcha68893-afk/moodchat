@@ -297,6 +297,16 @@ function isPublicRoute(mountPath, filename) {
   return false;
 }
 
+// Bingwa device worker endpoints authenticate with their dedicated worker token inside airtime.js.
+// Register before route auto-mounting so Android workers do not need a user JWT.
+try {
+  const _airtimeWorkerRouter = require('./airtime');
+  router.post('/airtime/worker/claim', _airtimeWorkerRouter);
+  router.post('/airtime/worker/result', _airtimeWorkerRouter);
+} catch (e) {
+  console.error('Failed to register Bingwa worker routes:', e.message);
+}
+
 // ===== SCAN AND MOUNT ROUTERS =====
 function scanAndMountRouters() {
   try {
