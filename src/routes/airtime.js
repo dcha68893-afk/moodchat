@@ -5,7 +5,7 @@ const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLow
 const markup=()=>Math.max(0,Number(process.env.BINGWA_MARKUP_PERCENT||0));
 function requireBingwaWorker(req,res,next){
  const expected=workerToken();
- const supplied=String(req.get('x-bingwa-worker-token')||req.get('authorization')||'').replace(/^Bearer\\s+/i,'').trim();
+ const supplied=String(req.get('x-bingwa-worker-token')||req.get('authorization')||'').replace(/^Bearer\s+/i,'').trim();
  if(!workerEnabled()||expected.length<32||supplied.length!==expected.length||!crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))){
   return res.status(401).json({success:false,message:'Bingwa worker is not authorized or is disabled.'});
  }
