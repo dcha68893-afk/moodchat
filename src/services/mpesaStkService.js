@@ -104,10 +104,10 @@ function darajaSettings(profile) {
   const game = profile === 'game';
   const airtime = profile === 'airtime';
   const shortcode = airtime
-    ? (process.env.MPESA_AIRTIME_SHORTCODE || process.env.MPESA_SHORTCODE || '')
+    ? (process.env.MPESA_AIRTIME_SHORTCODE || '')
     : (game ? (process.env.MPESA_GAME_SHORTCODE || process.env.MPESA_SHORTCODE) : (process.env.MPESA_SHORTCODE || process.env.MPESA_GAME_SHORTCODE)) || (prod ? '' : '174379');
   const passkey = airtime
-    ? (process.env.MPESA_AIRTIME_PASSKEY || process.env.MPESA_PASSKEY || '')
+    ? (process.env.MPESA_AIRTIME_PASSKEY || '')
     : (game ? (process.env.MPESA_GAME_PASSKEY || process.env.MPESA_PASSKEY) : (process.env.MPESA_PASSKEY || process.env.MPESA_GAME_PASSKEY)) ||
       (prod ? '' : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919');
   return {
