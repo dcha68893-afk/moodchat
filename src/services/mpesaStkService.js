@@ -103,11 +103,13 @@ function darajaSettings(profile) {
   const prod = isProd();
   const game = profile === 'game';
   const airtime = profile === 'airtime';
+  // Airtime/Bingwa may use dedicated credentials, but safely reuse the already-configured
+  // shared Daraja Till + passkey when dedicated values are absent.
   const shortcode = airtime
-    ? (process.env.MPESA_AIRTIME_SHORTCODE || '')
+    ? (process.env.MPESA_AIRTIME_SHORTCODE || process.env.MPESA_SHORTCODE || '')
     : (game ? (process.env.MPESA_GAME_SHORTCODE || process.env.MPESA_SHORTCODE) : (process.env.MPESA_SHORTCODE || process.env.MPESA_GAME_SHORTCODE)) || (prod ? '' : '174379');
   const passkey = airtime
-    ? (process.env.MPESA_AIRTIME_PASSKEY || '')
+    ? (process.env.MPESA_AIRTIME_PASSKEY || process.env.MPESA_PASSKEY || '')
     : (game ? (process.env.MPESA_GAME_PASSKEY || process.env.MPESA_PASSKEY) : (process.env.MPESA_PASSKEY || process.env.MPESA_GAME_PASSKEY)) ||
       (prod ? '' : 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919');
   return {
@@ -138,7 +140,12 @@ function callbackUrl(req) {
  */
 async function sendStkPush({ phone, amount, accountReference, transactionDesc, callbackUrl: cb, profile = 'main' }) {
   const s = darajaSettings(profile);
-  const missing = [!s.key && 'MPESA_CONSUMER_KEY', !s.secret && 'MPESA_CONSUMER_SECRET', !s.shortcode && 'MPESA_SHORTCODE', !s.passkey && 'MPESA_PASSKEY'].filter(Boolean);
+  const missing = [
+    !s.key && 'MPESA_CONSUMER_KEY',
+    !s.secret && 'MPESA_CONSUMER_SECRET',
+    !s.shortcode && (profile === 'airtime' ? 'MPESA_AIRTIME_SHORTCODE or MPESA_SHORTCODE' : 'MPESA_SHORTCODE'),
+    !s.passkey && (profile === 'airtime' ? 'MPESA_AIRTIME_PASSKEY or MPESA_PASSKEY' : 'MPESA_PASSKEY'),
+  ].filter(Boolean);
   if (missing.length) {
     if (!s.prod && process.env.MPESA_ALLOW_MOCK === 'true') {
       logger.warn('[stk] M-Pesa env vars not set — MPESA_ALLOW_MOCK=true, returning mock response');
