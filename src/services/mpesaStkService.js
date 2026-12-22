@@ -117,7 +117,7 @@ function darajaSettings(profile) {
     key: process.env.MPESA_CONSUMER_KEY || '', secret: process.env.MPESA_CONSUMER_SECRET || '',
     base: prod ? 'https://api.safaricom.co.ke' : 'https://sandbox.safaricom.co.ke',
     txType: airtime ? (process.env.MPESA_AIRTIME_TRANSACTION_TYPE || 'CustomerBuyGoodsOnline') : (process.env.MPESA_TRANSACTION_TYPE || 'CustomerPayBillOnline'),
-    partyB: airtime ? (process.env.MPESA_AIRTIME_PARTY_B || shortcode) : (process.env.MPESA_PARTY_B || shortcode),
+    partyB: airtime ? (process.env.MPESA_AIRTIME_PARTY_B || process.env.MPESA_AIRTIME_PART_B || shortcode) : (process.env.MPESA_PARTY_B || shortcode),
   };
 }
 
