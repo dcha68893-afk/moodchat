@@ -2,7 +2,7 @@
 const express=require('express'),crypto=require('crypto');const {Op}=require('sequelize');const {authenticateToken}=require('../middleware/auth');const db=require('../models');const stk=require('../services/mpesaStkService');const router=express.Router();const T=db.AirtimeTransaction;
 const workerToken=()=>String(process.env.BINGWA_WORKER_TOKEN||'');
 const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLowerCase()==='true'&&workerToken().length>=32;
-const markup=()=>Math.max(0,Number(process.env.BINGWA_MARKUP_PERCENT||0));
+const profitKes=()=>Math.max(0,Number(process.env.BINGWA_PROFIT_KES??2));
 function requireBingwaWorker(req,res,next){
  const expected=workerToken();
  const supplied=String(req.get('x-bingwa-worker-token')||req.get('authorization')||'').replace(/^Bearer\s+/i,'').trim();
@@ -20,7 +20,7 @@ const BINGWA_CATALOG = Object.freeze([
  {sku:'saf-1gb-midnight',name:'1 GB · till midnight',quantity:1,unit:'GB',validity:'till midnight',costPrice:55},
  {sku:'saf-1-5gb-3h',name:'1.5 GB · 3 hours',quantity:1.5,unit:'GB',validity:'3 hours',costPrice:50}
 ]);
-const catalogPublic = () => BINGWA_CATALOG.map(p=>({sku:p.sku,name:p.name,quantity:p.quantity,unit:p.unit,validity:p.validity,costPrice:p.costPrice,sellPrice:r2(p.costPrice*(1+markup()/100)),currency:'KES',network:'safaricom'}));
+const catalogPublic = () => BINGWA_CATALOG.map(p=>({sku:p.sku,name:p.name,quantity:p.quantity,unit:p.unit,validity:p.validity,costPrice:p.costPrice,sellPrice:r2(p.costPrice+profitKes()),profit:r2(profitKes()),currency:'KES',network:'safaricom'}));
 
 const phone=v=>{let p=String(v||'').replace(/[\s-]/g,'');if(/^0[17]\d{8}$/.test(p))p='+254'+p.slice(1);else if(/^254\d{9}$/.test(p))p='+'+p;return p};const valid=p=>/^\+254(?:7|1)\d{8}$/.test(p);const r2=n=>Math.round(Number(n)*100)/100;
 const pub=t=>{const r=t.toJSON();return {id:r.id,serviceType:r.serviceType,network:r.network,recipientPhone:r.recipientPhone,bundleName:r.bundleName,bundleQuantity:r.bundleQuantity,bundleUnit:r.bundleUnit,bundleValidity:r.bundleValidity,faceValue:r.faceValue,sellPrice:r.sellPrice,profit:r.profit,currency:r.currency,status:r.status,paymentRef:r.paymentRef,providerRequestId:r.providerRequestId,providerStatus:r.providerStatus,paidAt:r.paidAt,fulfilledAt:r.fulfilledAt,createdAt:r.createdAt};};
@@ -61,7 +61,7 @@ const guestHash=v=>crypto.createHash('sha256').update(String(v||'')).digest('hex
 const guestRateLimit=new Map();
 function guestThrottle(req,res,next){const k=String(req.ip||'unknown'),now=Date.now(),a=guestRateLimit.get(k)||[];const live=a.filter(t=>now-t<60000);if(live.length>=8)return res.status(429).json({success:false,message:'Too many purchase attempts. Please wait a minute.'});live.push(now);guestRateLimit.set(k,live);next();}
 router.get(['/catalog','/guest/catalog'],(req,res)=>res.json({success:true,data:{products:catalogPublic(),currency:'KES',fulfilment:'bingwa_sokoni'}}));
-router.get('/guest/config',(req,res)=>res.json({success:true,data:{airtime:{enabled:workerEnabled(),min:10,max:10000,markupPercent:markup()},data:{enabled:workerEnabled()},voice:{enabled:false,reason:'Voice bundles are not enabled'}}}));
+router.get('/guest/config',(req,res)=>res.json({success:true,data:{airtime:{enabled:workerEnabled(),min:10,max:10000,profitKes:profitKes()},data:{enabled:workerEnabled()},voice:{enabled:false,reason:'Voice bundles are not enabled'}}}));
 router.post('/guest/purchase',guestThrottle,async(req,res,next)=>{try{
  const st=String(req.body?.serviceType||'airtime').toLowerCase();
  if(!['airtime','data'].includes(st))throw Object.assign(new Error('Only airtime and mobile data are currently available'),{statusCode:400});
@@ -73,7 +73,7 @@ router.post('/guest/purchase',guestThrottle,async(req,res,next)=>{try{
  if(st==='airtime'&&(!Number.isFinite(amount)||amount<10||amount>10000))throw Object.assign(new Error('Airtime amount must be between KES 10 and KES 10,000'),{statusCode:400});
  const idem=String(req.body?.idempotencyKey||crypto.randomUUID()).slice(0,120),old=await T.findOne({where:{idempotencyKey:idem,userId:null}});
  if(old)throw Object.assign(new Error('This order was already submitted. Check its status using the original tracking link.'),{statusCode:409});
- const guestToken=crypto.randomBytes(32).toString('hex'),sell=product?r2(product.costPrice*(1+markup()/100)):r2(amount*(1+markup()/100));
+ const guestToken=crypto.randomBytes(32).toString('hex'),sell=r2(amount+profitKes());
  const t=await T.create({userId:null,serviceType:st,network:'kenya',recipientPhone:p,bundleName:product?product.name:null,bundleQuantity:product?product.quantity:null,bundleUnit:product?product.unit:null,bundleValidity:product?product.validity:null,faceValue:r2(amount),costPrice:r2(amount),sellPrice:sell,profit:r2(sell-amount),idempotencyKey:idem,metadata:{source:'guest-checkout',payerPhone:payer,guestTokenHash:guestHash(guestToken),bingwaSku:product?.sku||null}});
  let out;try{out=await stk.initiate({req,module:'airtime',txType:st,reference:t.id,description:stk.text.airtime(p,st),stkReference:'AIR'+p.replace(/\D/g,'').slice(-6),stkDesc:st==='data'?'Mobile Data':'Airtime',payer:{userId:null,phone:payer},guestAirtime:true,profile:'airtime',amount:sell,beneficiaries:[{type:'platform'}],payload:{recipientPhone:p,serviceType:st}});}catch(e){await t.update({status:'failed',failureReason:String(e.message||'M-Pesa STK push failed').slice(0,250)}).catch(()=>{});throw e;}
  await t.update({mpesaCheckoutId:out.checkoutRequestId,metadata:{...(t.metadata||{}),stkTransactionId:out.transaction.id,payment_description:out.transaction.description}});
