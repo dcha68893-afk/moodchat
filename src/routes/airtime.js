@@ -14,12 +14,16 @@ router.post('/worker/claim',requireBingwaWorker,async(req,res,next)=>{try{
  // A worker that claimed an order but never reported back must not leave it pending forever.
  // Never auto-requeue an expired USSD attempt: the bundle may have been delivered despite a lost response.
  const staleBefore=new Date(Date.now()-20*60*1000);
- await T.update({status:'refund_required',providerStatus:'worker_claim_expired',failureReason:'Agent worker did not report a verified USSD result. Manual review required; do not retry automatically.'},{where:{status:'fulfilling',provider:'bingwa_sokoni',updatedAt:{[Op.lt]:staleBefore}}});
- const t=await T.findOne({where:{status:'paid',provider:'bingwa_sokoni'},order:[['createdAt','ASC']]});
- if(!t)return res.status(204).end();
- const [changed]=await T.update({status:'fulfilling',providerStatus:'claimed_by_worker',metadata:{...(t.metadata||{}),bingwaWorkerId:workerId,workerClaimedAt:new Date().toISOString()}},{where:{id:t.id,status:'paid',provider:'bingwa_sokoni'}});
- if(!changed)return res.status(204).end();
- const claimed=await T.findByPk(t.id);return res.json({success:true,data:{transaction:{id:claimed.id,serviceType:claimed.serviceType,recipientPhone:claimed.recipientPhone,bundleName:claimed.bundleName,bundleQuantity:claimed.bundleQuantity,bundleUnit:claimed.bundleUnit,bundleValidity:claimed.bundleValidity,faceValue:claimed.faceValue},workerId}});
+ // Claim under a row lock with SKIP LOCKED. Two phones can never receive the same paid order.
+ const claimed=await db.sequelize.transaction(async transaction=>{
+  await T.update({status:'refund_required',providerStatus:'worker_claim_expired',failureReason:'Agent worker did not report a verified USSD result. Manual review required; do not retry automatically.'},{where:{status:'fulfilling',provider:'bingwa_sokoni',updatedAt:{[Op.lt]:staleBefore}},transaction});
+  const t=await T.findOne({where:{status:'paid',provider:'bingwa_sokoni'},order:[['createdAt','ASC']],transaction,lock:transaction.LOCK.UPDATE,skipLocked:true});
+  if(!t)return null;
+  await t.update({status:'fulfilling',providerStatus:'claimed_by_worker',metadata:{...(t.metadata||{}),bingwaWorkerId:workerId,workerClaimedAt:new Date().toISOString()}},{transaction});
+  return t;
+ });
+ if(!claimed)return res.status(204).end();
+ return res.json({success:true,data:{transaction:{id:claimed.id,serviceType:claimed.serviceType,recipientPhone:claimed.recipientPhone,bundleName:claimed.bundleName,bundleQuantity:claimed.bundleQuantity,bundleUnit:claimed.bundleUnit,bundleValidity:claimed.bundleValidity,faceValue:claimed.faceValue},workerId}});
 }catch(e){next(e);}});
 router.post('/worker/result',requireBingwaWorker,async(req,res,next)=>{try{
  const id=String(req.body?.transactionId||''),workerId=String(req.body?.workerId||'').slice(0,80),outcome=String(req.body?.outcome||''),proof=String(req.body?.ussdConfirmation||'').trim().slice(0,1000);
