@@ -14,22 +14,23 @@
  *   - Daraja says failed   + body says success -> forged, dropped
  *   - Daraja says failed   + body says failed  -> pass through, ResultCode replaced by Daraja's value
  *   - Daraja says success  + body says failed  -> dropped (the genuine success callback carries the receipt)
- *   - Daraja unreachable                       -> only accepted if req.ip (trust-proxy aware) is a Safaricom IP
+ *   - Daraja unreachable                       -> acknowledged, re-checked for a few minutes, never trusted unverified
  * Dropped requests still get the normal 200 "Accepted" answer so an attacker learns nothing.
  *
  * Emergency switch: MPESA_CALLBACK_VERIFY=off disables the guard (not recommended; logs a warning).
  */
 let stk = null;
-try { stk = require('../services/mpesaStkService'); } catch (_) { /* resolved lazily below */ }
+try { stk = require('../src/services/mpesaStkService'); } catch (_) { /* resolved lazily below */ }
 let logger = console;
-try { logger = require('../utils/logger'); } catch (_) { /* console fallback */ }
+try { logger = require('../src/utils/logger'); } catch (_) { /* console fallback */ }
 
 const CALLBACK_PATH = /\/(?:mpesa\/callback|pay-callback|payment-callback)\/?$/i;
 const ACK = { ResultCode: 0, ResultDesc: 'Accepted' };
+const RETRY_MS = [10000, 60000, 300000];
 const isProd = () => ['production', 'prod', 'live'].includes(String(process.env.MPESA_ENV || 'sandbox').trim().toLowerCase());
 
 function stkService() {
-  if (!stk) { try { stk = require('../services/mpesaStkService'); } catch (e) { logger.error('[callback-guard] STK service unavailable: ' + e.message); } }
+  if (!stk) { try { stk = require('../src/services/mpesaStkService'); } catch (e) { logger.error('[callback-guard] STK service unavailable: ' + e.message); } }
   return stk;
 }
 
@@ -56,7 +57,15 @@ function mpesaCallbackGuard(req, res, next) {
     const S = stkService();
     const claimed = Number(cb.ResultCode ?? cb.result_code);
     const claimsSuccess = claimed === 0;
-    const v = S && S.verifyCheckout ? await S.verifyCheckout(checkoutId) : { state: 'unknown' };
+    const check = () => (S && S.verifyCheckout ? S.verifyCheckout(checkoutId) : Promise.resolve({ state: 'unknown' }));
+    let v = await check();
+    // Safaricom could not be asked right now. Never trust the body, but do not lose a genuine payment either:
+    // answer Safaricom, then keep asking and hand the callback on once it is confirmed.
+    for (let i = 0; v.state === 'unknown' && i < RETRY_MS.length; i++) {
+      if (!res.headersSent) { res.status(200).json(ACK); res.status = () => res; res.json = () => res; res.send = () => res; }
+      await new Promise(r => setTimeout(r, mpesaCallbackGuard.retryMs[i]));
+      v = await check();
+    }
 
     if (v.state === 'success') {
       if (claimsSuccess) return next();
@@ -69,17 +78,11 @@ function mpesaCallbackGuard(req, res, next) {
         return res.status(200).json(ACK);
       }
       // Use Daraja's own code/description, never the caller's.
-      if (cb === body) { body.ResultCode = v.code; body.ResultDesc = v.desc || body.ResultDesc; }
-      else { cb.ResultCode = v.code; cb.ResultDesc = v.desc || cb.ResultDesc; }
+      cb.ResultCode = v.code; cb.ResultDesc = v.desc || cb.ResultDesc;
       return next();
     }
-
-    // Daraja could not confirm: fall back to Safaricom's published source IPs, using only the proxy-safe req.ip.
-    const ip = String(req.ip || '').replace(/^::ffff:/, '');
-    const ips = (S && S.SAFARICOM_IPS) || [];
-    if (ips.includes(ip)) return next();
-    logger.error('[callback-guard] callback for ' + checkoutId + ' could not be verified and is not from Safaricom (ip ' + ip + ') — dropped');
-    return res.status(200).json(ACK);
+    logger.error('[callback-guard] callback for ' + checkoutId + ' could not be verified with Safaricom — dropped');
+    if (!res.headersSent) res.status(200).json(ACK);
   })().catch(e => {
     logger.error('[callback-guard] ' + (e && e.stack || e));
     if (!res.headersSent) res.status(200).json(ACK);
@@ -87,4 +90,5 @@ function mpesaCallbackGuard(req, res, next) {
 }
 
 mpesaCallbackGuard.CALLBACK_PATH = CALLBACK_PATH;
+mpesaCallbackGuard.retryMs = RETRY_MS;
 module.exports = mpesaCallbackGuard;

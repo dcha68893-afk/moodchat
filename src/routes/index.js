@@ -9,6 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const { authenticateToken } = require('../middleware/auth');
 const router = express.Router();
+// SECURITY: every public M-Pesa callback is confirmed with Safaricom before any handler below trusts it.
+router.use(require('../../middleware/mpesaCallbackGuard'));
 
 _slog('🔄 Loading all application routers...');
 

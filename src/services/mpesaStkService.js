@@ -309,6 +309,36 @@ function publicView(tx) {
 }
 
 /**
+ * Ask Safaricom directly what happened to a prompt. A callback body alone proves nothing: anyone can POST one.
+ * { state: 'success' | 'failed' | 'unknown', code, desc }. The prompt may have used any of our shortcodes, so each is tried.
+ */
+async function verifyCheckout(checkoutId) {
+  const id = String(checkoutId || '').trim();
+  if (!id) return { state: 'unknown' };
+  const tried = new Set();
+  for (const profile of ['main', 'airtime', 'game']) {
+    const s = darajaSettings(profile);
+    const sig = s.shortcode + '|' + s.passkey;
+    if (!s.key || !s.secret || !s.shortcode || !s.passkey || tried.has(sig)) continue;
+    tried.add(sig);
+    try {
+      const token = await accessToken(s.base, s.key, s.secret);
+      const timestamp = new Date(Date.now() + 3 * 3600000).toISOString().replace(/\D/g, '').slice(0, 14);
+      const r = await fetch(`${s.base}/mpesa/stkpushquery/v1/query`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ BusinessShortCode: s.shortcode, Password: Buffer.from(s.shortcode + s.passkey + timestamp).toString('base64'), Timestamp: timestamp, CheckoutRequestID: id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && String(j.ResponseCode) === '0' && j.ResultCode != null && String(j.ResultCode) !== '4999') {
+        const code = Number(j.ResultCode);
+        return { state: code === 0 ? 'success' : 'failed', code, desc: String(j.ResultDesc || '').slice(0, 255) };
+      }
+    } catch (e) { logger.warn('[stk] status query failed: ' + e.message); }
+  }
+  return { state: 'unknown' };
+}
+
+/**
  * initiate({
  *   req?, module, txType, reference, description,
  *   payer: { userId, phone }, amount,
@@ -438,6 +468,6 @@ async function callbackHandler(req, res) {
 }
 
 module.exports = {
-  StkError, initiate, handleCallback, callbackHandler, sendStkPush, registerModule, publicView, reconcileCredits, startReconciler,
+  StkError, initiate, verifyCheckout, SAFARICOM_IPS, handleCallback, callbackHandler, sendStkPush, registerModule, publicView, reconcileCredits, startReconciler,
   resolveBeneficiary, approvedAccountFor, creditUserWallet, text, normalizePhone, maskPhone, maskAccount, callbackUrl, clean,
 };
