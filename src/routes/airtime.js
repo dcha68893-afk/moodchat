@@ -2,12 +2,14 @@
 const express=require('express'),crypto=require('crypto');const {Op}=require('sequelize');const {authenticateToken}=require('../middleware/auth');const db=require('../models');const stk=require('../services/mpesaStkService');const router=express.Router();const T=db.AirtimeTransaction;
 const workerToken=()=>String(process.env.BINGWA_WORKER_TOKEN||'');
 const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLowerCase()==='true'&&workerToken().length>=32;
-const airtimeOn=()=>String(process.env.BINGWA_AIRTIME_ENABLED||'false').toLowerCase()==='true';
-/* The agent phone polls every 20s (and is silent for up to 2 min while dialling). No poll for 5 min = offline: take no money. */
+/* The agent has no airtime menu steps yet, so airtime must not be sold: it would take money and deliver nothing. */
+const airtimeOn=()=>false;
+/* Only the automatic agent marks itself online (ready:true), every 20s, also while dialling. Silent for 2 min, or ready:false = take no money. */
 let heartbeatReady=null;
 const heartbeatTable=()=>heartbeatReady||(heartbeatReady=db.sequelize.query('CREATE TABLE IF NOT EXISTS bingwa_agent_heartbeat (id INTEGER PRIMARY KEY, seen_at TIMESTAMPTZ NOT NULL)').catch(e=>{heartbeatReady=null;throw e;}));
 async function agentSeen(){await heartbeatTable();await db.sequelize.query('INSERT INTO bingwa_agent_heartbeat (id,seen_at) VALUES (1,NOW()) ON CONFLICT (id) DO UPDATE SET seen_at=NOW()');}
-async function agentOnline(){if(!workerEnabled())return false;try{await heartbeatTable();const [rows]=await db.sequelize.query("SELECT 1 FROM bingwa_agent_heartbeat WHERE id=1 AND seen_at > NOW() - INTERVAL '5 minutes'");return rows.length>0;}catch(e){console.error('[airtime] heartbeat',e.message);return false;}}
+async function agentGone(){await heartbeatTable();await db.sequelize.query('DELETE FROM bingwa_agent_heartbeat WHERE id=1');}
+async function agentOnline(){if(!workerEnabled())return false;try{await heartbeatTable();const [rows]=await db.sequelize.query("SELECT 1 FROM bingwa_agent_heartbeat WHERE id=1 AND seen_at > NOW() - INTERVAL '2 minutes'");return rows.length>0;}catch(e){console.error('[airtime] heartbeat',e.message);return false;}}
 const offline=()=>Object.assign(new Error('Bingwa fulfilment is temporarily unavailable. No payment has been requested.'),{statusCode:503,code:'BINGWA_WORKER_OFFLINE'});
 const noAirtime=()=>Object.assign(new Error('Airtime is not available yet. Please choose a data bundle.'),{statusCode:503,code:'AIRTIME_DISABLED'});
 const profitKes=()=>Math.max(0,Number(process.env.BINGWA_PROFIT_KES??2));
@@ -26,9 +28,16 @@ const BINGWA_CATALOG = Object.freeze([
  {sku:'saf-400mb-7d',name:'400 MB · 7 days',quantity:400,unit:'MB',validity:'7 days',costPrice:50},
  {sku:'saf-1-5gb-24h',name:'1.5 GB · 24 hours',quantity:1.5,unit:'GB',validity:'24 hours',costPrice:99},
  {sku:'saf-1gb-midnight',name:'1 GB · till midnight',quantity:1,unit:'GB',validity:'till midnight',costPrice:55},
- {sku:'saf-1-5gb-3h',name:'1.5 GB · 3 hours',quantity:1.5,unit:'GB',validity:'3 hours',costPrice:50}
+ {sku:'saf-1-5gb-3h',name:'1.5 GB · 3 hours',quantity:1.5,unit:'GB',validity:'3 hours',costPrice:50},
+ {sku:'saf-20min-midnight',name:'20 Minutes · till midnight',quantity:20,unit:'MIN',validity:'till midnight',costPrice:20,category:'Minutes'},
+ {sku:'saf-50min-midnight',name:'50 Minutes · till midnight',quantity:50,unit:'MIN',validity:'till midnight',costPrice:50,category:'Minutes'},
+ {sku:'saf-100min-midnight',name:'100 Minutes · till midnight',quantity:100,unit:'MIN',validity:'till midnight',costPrice:100,category:'Minutes'},
+ {sku:'saf-150min-5h',name:'150 Minutes · 5 hours',quantity:150,unit:'MIN',validity:'5 hours',costPrice:50,category:'Minutes'},
+ {sku:'saf-air40-24h',name:'KES 40 airtime · 24 hours',quantity:40,unit:'KES',validity:'24 hours',costPrice:20,category:'Airtime offers'},
+ {sku:'saf-air100-24h',name:'KES 100 airtime · 24 hours',quantity:100,unit:'KES',validity:'24 hours',costPrice:50,category:'Airtime offers'},
+ {sku:'saf-air200-24h',name:'KES 200 airtime · 24 hours',quantity:200,unit:'KES',validity:'24 hours',costPrice:100,category:'Airtime offers'}
 ]);
-const catalogPublic = () => BINGWA_CATALOG.map(p=>({sku:p.sku,name:p.name,quantity:p.quantity,unit:p.unit,validity:p.validity,costPrice:p.costPrice,sellPrice:r2(p.costPrice+profitKes()),profit:r2(profitKes()),currency:'KES',network:'safaricom'}));
+const catalogPublic = () => BINGWA_CATALOG.map(p=>({sku:p.sku,category:p.category||'Data',name:p.name,quantity:p.quantity,unit:p.unit,validity:p.validity,costPrice:p.costPrice,sellPrice:r2(p.costPrice+profitKes()),profit:r2(profitKes()),currency:'KES',network:'safaricom'}));
 
 const phone=v=>{let p=String(v||'').replace(/[\s-]/g,'');if(/^0[17]\d{8}$/.test(p))p='+254'+p.slice(1);else if(/^254\d{9}$/.test(p))p='+'+p;return p};const valid=p=>/^\+254(?:7|1)\d{8}$/.test(p);const r2=n=>Math.round(Number(n)*100)/100;
 const pub=t=>{const r=t.toJSON();return {id:r.id,serviceType:r.serviceType,network:r.network,recipientPhone:r.recipientPhone,bundleName:r.bundleName,bundleQuantity:r.bundleQuantity,bundleUnit:r.bundleUnit,bundleValidity:r.bundleValidity,faceValue:r.faceValue,sellPrice:r.sellPrice,profit:r.profit,currency:r.currency,status:r.status,paymentRef:r.paymentRef,providerRequestId:r.providerRequestId,providerStatus:r.providerStatus,paidAt:r.paidAt,fulfilledAt:r.fulfilledAt,createdAt:r.createdAt};};
@@ -37,10 +46,12 @@ async function fulfill(t){
  if(!workerEnabled()){await t.update({status:'refund_required',failureReason:'Bingwa fulfilment worker is not enabled. Payment must be reviewed before any retry.'});return;}
  await t.update({status:'paid',provider:'bingwa_sokoni',providerStatus:'awaiting_agent_worker',failureReason:null});
 }
-router.post(['/mpesa/callback','/pay-callback'],async(req,res)=>{try{const b=req.body?.Body?.stkCallback||req.body||{},code=b.ResultCode??b.result_code,id=b.CheckoutRequestID,t=id?await T?.findOne({where:{mpesaCheckoutId:id}}):null;if(t){if(code===0||code==='0'){const amt=b.CallbackMetadata?.Item?.find(x=>x.Name==='Amount')?.Value,ref=b.CallbackMetadata?.Item?.find(x=>x.Name==='MpesaReceiptNumber')?.Value;if(['success','refunded'].includes(t.status))return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});if(amt!=null&&Math.abs(Number(amt)-Number(t.sellPrice))>.5)await t.update({status:'refund_required',failureReason:'M-Pesa amount mismatch'});else{await t.update({status:'paid',paymentRef:ref||id,paidAt:new Date()});await fulfill(t);}}else if(code!=null)await t.update({status:'failed',failureReason:b.ResultDesc||'M-Pesa payment was not completed'});}}catch(e){console.error('[airtime] M-Pesa callback',e.message);}return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});});
+router.post(['/mpesa/callback','/pay-callback'],async(req,res)=>{try{const b=req.body?.Body?.stkCallback||req.body||{},code=b.ResultCode??b.result_code,id=b.CheckoutRequestID,t=id?await T?.findOne({where:{mpesaCheckoutId:id}}):null;/* A repeated or replayed callback must never re-queue an order that already moved on. */if(t&&['payment_pending','failed'].includes(t.status)){if(code===0||code==='0'){const amt=b.CallbackMetadata?.Item?.find(x=>x.Name==='Amount')?.Value,ref=b.CallbackMetadata?.Item?.find(x=>x.Name==='MpesaReceiptNumber')?.Value;if(['success','refunded'].includes(t.status))return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});if(amt!=null&&Math.abs(Number(amt)-Number(t.sellPrice))>.5)await t.update({status:'refund_required',failureReason:'M-Pesa amount mismatch'});else{await t.update({status:'paid',paymentRef:ref||id,paidAt:new Date()});await fulfill(t);}}else if(code!=null)await t.update({status:'failed',failureReason:b.ResultDesc||'M-Pesa payment was not completed'});}}catch(e){console.error('[airtime] M-Pesa callback',e.message);}return res.status(200).json({ResultCode:0,ResultDesc:'Accepted'});});
 router.post('/worker/claim',requireBingwaWorker,async(req,res,next)=>{try{
  const workerId=String(req.body?.workerId||'').slice(0,80);if(!workerId)return res.status(400).json({success:false,message:'workerId is required'});
- await agentSeen();
+ // ready/busy come from the automatic agent. The manual admin console sends neither, so it never opens checkout.
+ if(req.body?.ready===false){await agentGone();return res.status(204).end();}
+ if(req.body?.ready===true){await agentSeen();if(req.body?.busy===true)return res.status(204).end();}
  // A worker that claimed an order but never reported back must not leave it pending forever.
  // Never auto-requeue an expired USSD attempt: the bundle may have been delivered despite a lost response.
  const staleBefore=new Date(Date.now()-20*60*1000);
@@ -65,8 +76,9 @@ router.post('/worker/result',requireBingwaWorker,async(req,res,next)=>{try{
  if(t.status!=='fulfilling')return res.status(409).json({success:false,message:'Transaction is not currently claimed'});
  if(String(t.metadata?.bingwaWorkerId||'')!==workerId)return res.status(403).json({success:false,message:'This transaction is assigned to another worker'});
  if(outcome==='delivered'&&!proof)return res.status(400).json({success:false,message:'USSD delivery confirmation is required'});
- const delivered=outcome==='delivered';
- await t.update({status:delivered?'success':'refund_required',providerStatus:delivered?'worker_confirmed_delivery':'worker_'+outcome,fulfilledAt:delivered?new Date():null,failureReason:delivered?null:(outcome==='uncertain'?'USSD result is uncertain; manual review required':'Bingwa purchase failed; refund review required'),profit:delivered?r2(Number(t.sellPrice)-Number(t.costPrice||t.faceValue)):t.profit,metadata:{...(t.metadata||{}),bingwaWorkerResult:{outcome,ussdConfirmation:proof,reportedAt:new Date().toISOString()}}});
+ // The automatic agent may only confirm delivery from the delivery SMS; a USSD "submitted" screen is not enough.
+ const delivered=outcome==='delivered'&&(!workerId.startsWith('necpra-auto')||req.body?.confirmationSource==='delivery_sms');
+ await t.update({status:delivered?'success':'refund_required',providerStatus:delivered?'worker_confirmed_delivery':'worker_'+(outcome==='delivered'?'uncertain':outcome),fulfilledAt:delivered?new Date():null,failureReason:delivered?null:(outcome!=='failed'?'USSD result is uncertain; manual review required':'Bingwa purchase failed; refund review required'),profit:delivered?r2(Number(t.sellPrice)-Number(t.costPrice||t.faceValue)):t.profit,metadata:{...(t.metadata||{}),bingwaWorkerResult:{outcome,ussdConfirmation:proof,reportedAt:new Date().toISOString()}}});
  return res.json({success:true,data:{transactionId:t.id,status:delivered?'success':'refund_required'}});
 }catch(e){next(e);}});
 const guestHash=v=>crypto.createHash('sha256').update(String(v||'')).digest('hex');
