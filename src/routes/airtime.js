@@ -6,10 +6,11 @@ const workerEnabled=()=>String(process.env.BINGWA_WORKER_ENABLED||'false').toLow
 const airtimeOn=()=>false;
 /* Only the automatic agent marks itself online (ready:true), every 20s, also while dialling. Silent for 2 min, or ready:false = take no money. */
 let heartbeatReady=null;
-const heartbeatTable=()=>heartbeatReady||(heartbeatReady=db.sequelize.query('CREATE TABLE IF NOT EXISTS bingwa_agent_heartbeat (id INTEGER PRIMARY KEY, seen_at TIMESTAMPTZ NOT NULL)').catch(e=>{heartbeatReady=null;throw e;}));
-async function agentSeen(){await heartbeatTable();await db.sequelize.query('INSERT INTO bingwa_agent_heartbeat (id,seen_at) VALUES (1,NOW()) ON CONFLICT (id) DO UPDATE SET seen_at=NOW()');}
-async function agentGone(){await heartbeatTable();await db.sequelize.query('DELETE FROM bingwa_agent_heartbeat WHERE id=1');}
-async function agentOnline(){if(!workerEnabled())return false;try{await heartbeatTable();const [rows]=await db.sequelize.query("SELECT 1 FROM bingwa_agent_heartbeat WHERE id=1 AND seen_at > NOW() - INTERVAL '2 minutes'");return rows.length>0;}catch(e){console.error('[airtime] heartbeat',e.message);return false;}}
+/* One row per agent phone, so one phone pausing never closes checkout while another is still working. */
+const heartbeatTable=()=>heartbeatReady||(heartbeatReady=db.sequelize.query('CREATE TABLE IF NOT EXISTS bingwa_agent_heartbeats (worker_id VARCHAR(80) PRIMARY KEY, seen_at TIMESTAMPTZ NOT NULL)').catch(e=>{heartbeatReady=null;throw e;}));
+async function agentSeen(id){await heartbeatTable();await db.sequelize.query('INSERT INTO bingwa_agent_heartbeats (worker_id,seen_at) VALUES (:id,NOW()) ON CONFLICT (worker_id) DO UPDATE SET seen_at=NOW()',{replacements:{id}});}
+async function agentGone(id){await heartbeatTable();await db.sequelize.query('DELETE FROM bingwa_agent_heartbeats WHERE worker_id=:id',{replacements:{id}});}
+async function agentOnline(){if(!workerEnabled())return false;try{await heartbeatTable();const [rows]=await db.sequelize.query("SELECT 1 FROM bingwa_agent_heartbeats WHERE seen_at > NOW() - INTERVAL '2 minutes' LIMIT 1");return rows.length>0;}catch(e){console.error('[airtime] heartbeat',e.message);return false;}}
 /* Tells the apps (and you) why checkout is closed. */
 const dataStatus=on=>on?{enabled:true}:{enabled:false,reason:workerEnabled()?'agent_offline':'not_enabled'};
 const offline=()=>Object.assign(new Error('Bingwa fulfilment is temporarily unavailable. No payment has been requested.'),{statusCode:503,code:'BINGWA_WORKER_OFFLINE'});
@@ -52,8 +53,8 @@ router.post(['/mpesa/callback','/pay-callback'],async(req,res)=>{try{const b=req
 router.post('/worker/claim',requireBingwaWorker,async(req,res,next)=>{try{
  const workerId=String(req.body?.workerId||'').slice(0,80);if(!workerId)return res.status(400).json({success:false,message:'workerId is required'});
  // ready/busy come from the automatic agent. The manual admin console sends neither, so it never opens checkout.
- if(req.body?.ready===false){await agentGone();return res.status(204).end();}
- if(req.body?.ready===true){await agentSeen();if(req.body?.busy===true)return res.status(204).end();}
+ if(req.body?.ready===false){await agentGone(workerId);return res.status(204).end();}
+ if(req.body?.ready===true){await agentSeen(workerId);if(req.body?.busy===true)return res.status(204).end();}
  // A worker that claimed an order but never reported back must not leave it pending forever.
  // Never auto-requeue an expired USSD attempt: the bundle may have been delivered despite a lost response.
  const staleBefore=new Date(Date.now()-20*60*1000);
@@ -85,7 +86,8 @@ router.post('/worker/result',requireBingwaWorker,async(req,res,next)=>{try{
 }catch(e){next(e);}});
 const guestHash=v=>crypto.createHash('sha256').update(String(v||'')).digest('hex');
 const guestRateLimit=new Map();
-function guestThrottle(req,res,next){const k=String(req.ip||'unknown'),now=Date.now(),a=guestRateLimit.get(k)||[];const live=a.filter(t=>now-t<60000);if(live.length>=8)return res.status(429).json({success:false,message:'Too many purchase attempts. Please wait a minute.'});live.push(now);guestRateLimit.set(k,live);next();}
+/* Many buyers share one mobile-network IP, so the tight limit is per paying number and the IP limit is loose. */
+function guestThrottle(req,res,next){const now=Date.now(),keys=[['ip:'+(req.ip||'unknown'),120],['payer:'+phone(req.body?.payerPhone||req.body?.phone),5]];for(const [k,max] of keys){const live=(guestRateLimit.get(k)||[]).filter(t=>now-t<60000);if(live.length>=max)return res.status(429).json({success:false,message:'Too many purchase attempts. Please wait a minute.'});live.push(now);guestRateLimit.set(k,live);}if(guestRateLimit.size>5000)for(const [k,v] of guestRateLimit)if(now-v[v.length-1]>=60000)guestRateLimit.delete(k);next();}
 router.get(['/catalog','/guest/catalog'],(req,res)=>res.json({success:true,data:{products:catalogPublic(),currency:'KES',fulfilment:'bingwa_sokoni'}}));
 router.get('/guest/config',async(req,res)=>{const on=await agentOnline();res.json({success:true,data:{airtime:{enabled:on&&airtimeOn(),min:10,max:10000,profitKes:profitKes()},data:dataStatus(on),voice:{enabled:false,reason:'Voice bundles are not enabled'}}});});
 router.post('/guest/purchase',guestThrottle,async(req,res,next)=>{try{
