@@ -4,6 +4,16 @@ const db = require('../models');
 
 const router = express.Router();
 
+// Nearby privacy: positions are kept and compared on a grid of about 1 km, and expire after a day.
+const coarse = (n) => Math.round(Number(n) * 100) / 100;
+const LOCATION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+async function blockedIds(userId) {
+  const rows = await sequelize.query('SELECT "blockerId", "blockedId" FROM "UserBlocks" WHERE "blockerId" = :userId OR "blockedId" = :userId',
+    { replacements: { userId }, type: 'SELECT' });
+  return rows.map(r => Number(r.blockerId) === userId ? Number(r.blockedId) : Number(r.blockerId));
+}
+
 // FIX (NEW USERS NOT DETECTED): discovery answers must never be cached by the browser/service worker/proxies, otherwise a
 // user who registered a minute ago is missing from the list until the cache expires.
 router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
@@ -189,7 +199,7 @@ router.get('/suggestions', async (req,res) => {
 router.put('/location', async (req,res) => {
   try {
     const userId=me(req); if(!userId) return res.status(401).json({success:false,message:'Authentication required'});
-    const lat=Number(req.body?.latitude),lng=Number(req.body?.longitude);
+    const lat=coarse(req.body?.latitude),lng=coarse(req.body?.longitude);
     if(!Number.isFinite(lat)||!Number.isFinite(lng)||lat<-90||lat>90||lng<-180||lng>180)return res.status(400).json({success:false,message:'Invalid coordinates'});
     await sequelize.query('UPDATE "Users" SET "latitude" = :lat, "longitude" = :lng, "locationUpdatedAt" = CURRENT_TIMESTAMP WHERE "id" = :id',{replacements:{lat,lng,id:userId}});
     return res.json({success:true,data:{latitude:lat,longitude:lng,updatedAt:new Date().toISOString()}});
@@ -201,11 +211,14 @@ router.get('/nearby', async (req,res) => {
     const userId=me(req); if(!userId) return res.status(401).json({success:false,message:'Authentication required'});
     const lat=Number(req.query.lat),lng=Number(req.query.lng); const radius=Math.min(Math.max(Number(req.query.radius)||25,1),100);
     if(!Number.isFinite(lat)||!Number.isFinite(lng))return res.status(400).json({success:false,message:'Location permission is required for nearby people'});
-    const users=await Users.findAll({where:{id:{[Op.ne]:userId},isActive:true,latitude:{[Op.not]:null},longitude:{[Op.not]:null}},attributes:attrs.concat(['latitude','longitude']),limit:200});
-    const earth=6371, p1=lat*Math.PI/180;
-    const nearby=users.map(u=>{const la=Number(u.latitude)*Math.PI/180,lo=Number(u.longitude)*Math.PI/180,p2=lng*Math.PI/180,dLat=la-p1,dLon=lo-p2,h=Math.sin(dLat/2)**2+Math.cos(p1)*Math.cos(la)*Math.sin(dLon/2)**2;return{user:u,km:earth*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h))};}).filter(x=>x.km<=radius).sort((a,b)=>a.km-b.km).slice(0,60);
+    const hidden=[userId,...await blockedIds(userId)];
+    // Filter by area in the query, so the 200-row limit does not drop people who really are close.
+    const span=radius/111+0.01;
+    const users=await Users.findAll({where:{id:{[Op.notIn]:hidden},isActive:true,isBanned:{[Op.not]:true},latitude:{[Op.between]:[lat-span,lat+span]},longitude:{[Op.not]:null},locationUpdatedAt:{[Op.gte]:new Date(Date.now()-LOCATION_MAX_AGE_MS)}},attributes:attrs.concat(['latitude','longitude']),limit:200});
+    const earth=6371, p1=coarse(lat)*Math.PI/180;
+    const nearby=users.map(u=>{const la=coarse(u.get('latitude'))*Math.PI/180,lo=coarse(u.get('longitude'))*Math.PI/180,p2=coarse(lng)*Math.PI/180,dLat=la-p1,dLon=lo-p2,h=Math.sin(dLat/2)**2+Math.cos(p1)*Math.cos(la)*Math.sin(dLon/2)**2;return{user:u,km:earth*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h))};}).filter(x=>x.km<=radius).sort((a,b)=>a.km-b.km).slice(0,60);
     const decorated=await decorate(userId,nearby.map(x=>x.user)); const byId=new Map(decorated.map(x=>[Number(x.id),x]));
-    return res.json({success:true,data:{users:nearby.map(x=>({...byId.get(Number(x.user.id)),distanceKm:Math.round(x.km*10)/10})),radiusKm:radius}});
+    return res.json({success:true,data:{users:nearby.map(x=>({...byId.get(Number(x.user.id)),distanceKm:Math.max(1,Math.round(x.km))})),radiusKm:radius}});
   } catch(error){console.error('[FriendDiscovery] nearby',error);return res.status(500).json({success:false,message:'Unable to load nearby users'});}
 });
 

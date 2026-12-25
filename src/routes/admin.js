@@ -441,4 +441,114 @@ router.patch('/problem-reports/:id', asyncHandler(async (req, res) => {
   return res.json({ success:true, data:{ id: report.id, status, action } });
 }));
 
+// ── Reported people and reported Status posts ────────────────────────────────
+// These were saved (user_reports / StatusReports) but no screen or endpoint ever read them.
+const UserReport = lazyModel('UserReport');
+const StatusReport = lazyModel('StatusReport');
+const Status = lazyModel('Status');
+
+async function notifyAdmins(title, body, data) {
+  const admins = await getAdminUsers();
+  await Promise.allSettled(admins.map(a => Notification.create({ userId: a.id, type: 'system', title, body, data, priority: 'high', icon: 'flag' })));
+}
+
+async function usernames(ids) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return {};
+  const rows = await Users.findAll({ where: { id: { [Op.in]: unique } }, attributes: ['id', 'username'] });
+  return Object.fromEntries(rows.map(u => [u.id, u.username]));
+}
+
+async function requireAdmin(req, res) {
+  if (await isAdmin(req)) return true;
+  res.status(403).json({ success: false, message: 'Admin access required' });
+  return false;
+}
+
+router.get('/user-reports', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const status = ['pending', 'reviewed', 'actioned', 'dismissed'].includes(String(req.query.status)) ? String(req.query.status) : 'pending';
+  const rows = await UserReport.findAll({ where: { status }, order: [['createdAt', 'DESC']], limit: 100 });
+  const names = await usernames(rows.flatMap(r => [r.reporterId, r.reportedUserId]));
+  res.json({ success: true, data: rows.map(r => ({
+    id: r.id, reason: r.reason, details: r.details, status: r.status, createdAt: r.createdAt,
+    reporterId: r.reporterId, reporterName: names[r.reporterId] || null,
+    reportedUserId: r.reportedUserId, reportedName: names[r.reportedUserId] || null,
+  })) });
+}));
+
+async function suspendUser(userId) {
+  const user = await Users.findByPk(userId);
+  if (!user) return { code: 404, message: 'User not found' };
+  if (['admin', 'superadmin', 'administrator'].includes(String(user.role || '').toLowerCase()) || envAdminMatch(user) || configuredAdminIds().includes(Number(user.id))) {
+    return { code: 409, message: 'Admin accounts cannot be suspended from a report' };
+  }
+  await user.update({ isBanned: true });
+  await require('../services/tokenService').revokeAllUserTokens(user.id);
+  try {
+    const ws = require('../services/webSocketService');
+    for (const sid of Array.from((ws.onlineUsers && ws.onlineUsers.get(Number(user.id))) || [])) {
+      ws.io?.sockets?.sockets?.get(sid)?.disconnect(true);
+    }
+  } catch (e) { console.warn('[Admin] socket disconnect failed:', e.message); }
+  return null;
+}
+
+router.patch('/user-reports/:id', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const action = String(req.body?.action || '');
+  if (!['suspend', 'unsuspend', 'dismiss'].includes(action)) return res.status(400).json({ success: false, message: 'action must be suspend, unsuspend or dismiss' });
+  const id = Number(req.params.id);
+  const report = Number.isInteger(id) && id > 0 ? await UserReport.findByPk(id) : null;
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+  if (action === 'suspend') {
+    const failed = await suspendUser(report.reportedUserId);
+    if (failed) return res.status(failed.code).json({ success: false, message: failed.message });
+  }
+  if (action === 'unsuspend') {
+    const user = await Users.findByPk(report.reportedUserId);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await user.update({ isBanned: false });
+  }
+  await report.update({ status: { suspend: 'actioned', unsuspend: 'reviewed', dismiss: 'dismissed' }[action], reviewedBy: callerId(req), reviewedAt: new Date() });
+  res.json({ success: true });
+}));
+
+router.get('/status-reports', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const rows = await StatusReport.findAll({ order: [['createdAt', 'DESC']], limit: 100 });
+  const ids = [...new Set(rows.map(r => r.statusId))];
+  const posts = ids.length ? await Status.findAll({ where: { id: { [Op.in]: ids } } }) : [];
+  const byId = Object.fromEntries(posts.map(p => [p.id, p]));
+  const names = await usernames([...rows.map(r => r.reporterId), ...posts.map(p => p.userId)]);
+  res.json({ success: true, data: rows.map(r => {
+    const p = byId[r.statusId];
+    return {
+      id: r.id, reason: r.reason, details: r.details, createdAt: r.createdAt, statusId: r.statusId,
+      reporterName: names[r.reporterId] || null, ownerName: p ? names[p.userId] || null : null,
+      content: p?.content || null, mediaUrl: p?.mediaUrl || null, removed: !p || !p.isActive,
+    };
+  }) });
+}));
+
+router.patch('/status-reports/:id', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const action = String(req.body?.action || '');
+  if (!['remove', 'dismiss'].includes(action)) return res.status(400).json({ success: false, message: 'action must be remove or dismiss' });
+  const id = Number(req.params.id);
+  const report = Number.isInteger(id) && id > 0 ? await StatusReport.findByPk(id) : null;
+  if (!report) return res.status(404).json({ success: false, message: 'Report not found' });
+  if (action === 'remove') {
+    const post = await Status.findByPk(report.statusId);
+    if (post) await post.update({ isActive: false, expiresAt: new Date() });
+    await StatusReport.destroy({ where: { statusId: report.statusId } });
+  } else {
+    await report.destroy();
+  }
+  console.log(`[Admin] status report ${id} (status ${report.statusId}): ${action} by ${callerId(req)}`);
+  res.json({ success: true });
+}));
+
+router.notifyAdmins = notifyAdmins;
+
 module.exports = router;

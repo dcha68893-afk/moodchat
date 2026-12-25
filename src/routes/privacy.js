@@ -245,6 +245,9 @@ router.post('/report', authenticate, apiRateLimiter, asyncHandler(async (req, re
     return res.status(500).json({ status: 'error', message: 'Could not submit your report — please try again.' });
   }
 
+  require('./admin').notifyAdmins('New user report', `A user was reported for ${reason.replace(/_/g, ' ')}.`, { userReportId: reportRow.id })
+    .catch(e => console.warn('[privacy] admin notification failed:', e.message));
+
   // FIX (Play Store compliance audit #5): "Auto-block the reported user"
   // previously only sent a 'user:blocked' WebSocket event telling the
   // CLIENT to pretend the block happened locally — no UserBlock row was

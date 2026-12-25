@@ -38,7 +38,7 @@ const _getUsers = () => {
   return db.User || db.Users || db.sequelize?.models?.Users || db.sequelize?.models?.User;
 };
 
-const { removePersonalRecords, removeProfileImages } = require('./accountCleanup');
+const { removePersonalRecords, removeProfileImages, removeChatMedia } = require('./accountCleanup');
 
 const RETENTION_DAYS = 30;
 
@@ -244,7 +244,7 @@ async function purgeExpiredAccounts() {
     attributes: ['id'],
   });
 
-  const results = { attempted: dueForPurge.length, purged: 0, failed: 0 };
+  const results = { attempted: dueForPurge.length, purged: 0, retained: 0, failed: 0 };
 
   for (const row of dueForPurge) {
     const userId = row.id;
@@ -277,6 +277,13 @@ async function purgeExpiredAccounts() {
         console.warn(`[AccountPurge] Backup purge failed for user ${userId}:`, e.message);
       }
 
+      await require('./uploadLedger').removeUploads(sequelize, userId)
+        .catch(e => console.warn(`[AccountPurge] Upload cleanup failed for user ${userId}:`, e.message));
+
+      // Must run before the message text is cleared, because the file addresses are read from it.
+      await removeChatMedia(sequelize, userId)
+        .catch(e => console.warn(`[AccountPurge] Chat media cleanup failed for user ${userId}:`, e.message));
+
       // The user's own messages: hard-delete content now that the 30-day
       // window (during which other participants could still see "this
       // person left" context) has passed. Row stays if FK constraints
@@ -295,6 +302,12 @@ async function purgeExpiredAccounts() {
       await Users.destroy({ where: { id: userId } });
       results.purged++;
     } catch (e) {
+      // Financial records that must be kept can still point at the (already anonymised) user row.
+      if (e.name === 'SequelizeForeignKeyConstraintError') {
+        results.retained++;
+        console.warn(`[AccountPurge] User ${userId}: anonymised row kept because retained records reference it`);
+        continue;
+      }
       results.failed++;
       console.error(`[AccountPurge] Failed to purge user ${userId}:`, e.message);
     }

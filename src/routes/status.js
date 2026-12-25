@@ -645,7 +645,11 @@ router.post('/:statusId/report', authenticateToken, requireUser, apiRateLimiter,
   if (!Report) return res.status(503).json({ success: false, message: 'Reporting unavailable' });
   const reason = String(req.body?.reason || 'other').slice(0, 80);
   const details = String(req.body?.details || '').slice(0, 1000);
-  await Report.create({ statusId: Number(req.params.statusId), reporterId: uid(req), reason, details });
+  const statusId = Number(req.params.statusId);
+  if (!Number.isInteger(statusId) || statusId < 1 || !(await Status().findByPk(statusId))) return res.status(404).json({ success: false, message: 'Status not found' });
+  await Report.create({ statusId, reporterId: uid(req), reason, details });
+  require('./admin').notifyAdmins('New Status report', `A Status post was reported (${reason}).`, { statusId })
+    .catch(e => console.warn('[status] admin notification failed:', e.message));
   return res.status(201).json({ success: true });
 }));
 

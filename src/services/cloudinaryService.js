@@ -119,10 +119,18 @@ async function uploadUserAvatar(fileBuffer, userId) {
   return uploadToCloudinary(fileBuffer, { folder: 'necpa/user-avatars', publicId: `user_${userId}_avatar`, width: 400, height: 400, crop: 'fill', gravity: 'face:auto' });
 }
 
-async function deleteFromCloudinary(publicId) {
+// Cloudinary deletes only within one resource type (image by default), so videos, audio and raw files must be
+// asked for explicitly. With no type given, try each until one reports the asset as deleted.
+async function deleteFromCloudinary(publicId, resourceType) {
   const cld = _load();
   if (!cld || !publicId) return false;
-  try { await cld.uploader.destroy(publicId); return true; } catch (_) { return false; }
+  for (const type of resourceType ? [resourceType] : ['image', 'video', 'raw']) {
+    try {
+      const out = await cld.uploader.destroy(publicId, { resource_type: type, invalidate: true });
+      if (out && out.result === 'ok') return true;
+    } catch (_) { /* try the next type */ }
+  }
+  return false;
 }
 
 function videoTrimUrl(publicId, startSeconds, durationSeconds) {

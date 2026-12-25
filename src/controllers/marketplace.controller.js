@@ -1308,62 +1308,10 @@ class MarketplaceController {
     }
 
     // P2 FIX: Card payment via Flutterwave (implement when FLW_SECRET_KEY env var is set)
-    async cardPayment(req, res, next) {
-        try {
-            const { order_id, amount, currency='KES', card_token, email } = req.body;
-            if (!order_id) return next(new AppError('order_id required', 400));
-
-            // FIX-ORDER-OWNERSHIP: same missing check as walletPayment above —
-            // verify the order belongs to the paying user before charging a
-            // card and marking it paid.
-            const OrderCheck = Model.Order;
-            const orderRecord = OrderCheck ? await OrderCheck.findByPk(order_id) : null;
-            if (!orderRecord) return next(new AppError('Order not found', 404));
-            if (orderRecord.buyerId !== req.user?.id) return next(new AppError('Not authorized', 403));
-
-            // FIX-FREE-ORDER: free order -> skip the card provider entirely.
-            if (Number(orderRecord.totalPrice || 0) <= 0) {
-                await _settleFreeOrders([orderRecord]);
-                return ok(res, { status: 'paid', free: true, payable: 0, order_id }, 'No payment required — order confirmed');
-            }
-            if (!amount) return next(new AppError('amount required', 400));
-
-            const flwKey = process.env.FLW_SECRET_KEY;
-            if (!flwKey) {
-                return res.status(503).json({
-                    success: false,
-                    message: 'Card payment is not yet configured. Please use M-Pesa.',
-                    code: 'PROVIDER_NOT_CONFIGURED'
-                });
-            }
-
-            // Flutterwave charge initiation
-            const flwResponse = await fetch('https://api.flutterwave.com/v3/charges?type=card', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${flwKey}` },
-                body: JSON.stringify({
-                    card_number: req.body.card_number,
-                    cvv: req.body.cvv,
-                    expiry_month: req.body.expiry_month,
-                    expiry_year: req.body.expiry_year,
-                    currency,
-                    amount,
-                    email: email || req.user?.email,
-                    tx_ref: `order-${order_id}-${Date.now()}`,
-                    fullname: req.body.fullname || 'Customer',
-                    redirect_url: req.body.redirect_url || process.env.BACKEND_URL,
-                })
-            });
-            const flwData = await flwResponse.json();
-
-            if (flwData.status === 'success') {
-                const O = Model.Order;
-                if (O) await O.update({ status: 'paid', paidAt: new Date(), paymentRef: flwData.data?.id }, { where: { id: order_id } });
-                _socketBroadcast(req, 'payment:confirmed', { order_id, method: 'card' });
-                return ok(res, { order_id, payment_ref: flwData.data?.id, status: 'paid' }, 'Card payment successful');
-            }
-            return next(new AppError(flwData.message || 'Card payment failed', 402));
-        } catch(e) { err(next, e, 'cardPayment'); }
+    async cardPayment(req, res) {
+        // Disabled: the old handler passed raw card numbers and CVV through this server (PCI DSS scope).
+        // Reintroduce only with the provider's hosted checkout, where card data never reaches Necpra.
+        return res.status(410).json({ success: false, message: 'Card payment is not available. Please use M-Pesa.', code: 'CARD_DISABLED' });
     }
 
     // P2 FIX: Wallet system — balance-based payment

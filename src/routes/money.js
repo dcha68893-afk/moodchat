@@ -35,7 +35,7 @@ async function handleMoneyCallback(body){
  const items=body?.CallbackMetadata?.Item||[];const receipt=items.find(i=>i.Name==='MpesaReceiptNumber')?.Value;const amount=Number(items.find(i=>i.Name==='Amount')?.Value||0);
  const C=d.MoneyContribution&&await d.MoneyContribution.findOne({where:{paymentRef:checkoutId}});
  if(C){if(Number(C.amount)!==amount)return;if(body.ResultCode===0||String(body.ResultCode)==='0'){if(C.status!=='paid'){const [moved]=await d.MoneyContribution.update({status:'paid',paymentRef:receipt||checkoutId,metadata:{...(C.metadata||{}),checkoutRequestId:checkoutId,receipt}},{where:{id:C.id,status:{[d.Op.ne]:'paid'}}});if(moved){await d.MoneyCircle.increment('collectedAmount',{by:amount,where:{id:C.circleId}});eco.announcePaid(d,C.circleId,C.contributorId,amount);}}}else if(C.status==='pending')await C.update({status:'failed',metadata:{...(C.metadata||{}),failureCode:body.ResultCode,failureDescription:body.ResultDesc}});return;}
- const R=d.MoneyRequest&&await d.MoneyRequest.findOne({where:{paymentRef:checkoutId}});if(R){if(Number(R.amount)!==amount)return;if(body.ResultCode===0||String(body.ResultCode)==='0'){if(R.status!=='paid')await R.update({status:'paid',paymentRef:receipt||checkoutId,metadata:{...(R.metadata||{}),checkoutRequestId:checkoutId,receipt}});}else if(R.status==='requested')await R.update({status:'expired',metadata:{...(R.metadata||{}),failureCode:body.ResultCode,failureDescription:body.ResultDesc}});}
+ const R=d.MoneyRequest&&await d.MoneyRequest.findOne({where:{paymentRef:checkoutId}});if(R){if(Number(R.amount)!==amount)return;if(body.ResultCode===0||String(body.ResultCode)==='0'){if(R.status!=='paid')await R.update({status:'paid',paymentRef:receipt||checkoutId,metadata:{...(R.metadata||{}),checkoutRequestId:checkoutId,receipt}});}else if(R.status==='requested')await R.update({metadata:{...(R.metadata||{}),failureCode:body.ResultCode,failureDescription:body.ResultDesc}});}
 }
 
 router.post('/security/step-up',wrap(async(req,res)=>{const d=db(),userId=uid(req);if(!userId)return res.status(401).json({success:false,message:'Unauthorized'});const password=String(req.body?.password||'');const otp=String(req.body?.otp||'').replace(/\D/g,'');if(!password)return res.status(400).json({success:false,message:'Account password is required'});const User=d.Users||d.User;if(!User)return res.status(500).json({success:false,message:'User service unavailable'});const user=await User.findByPk(userId);if(!user)return res.status(401).json({success:false,message:'Account not found'});if(user.hasLocalPassword===false)return res.status(400).json({success:false,message:'This account has no local password. Set a password in account security before using Money.',errorCode:'MONEY_PASSWORD_NOT_SET'});const valid=await comparePassword(password,user.password);if(!valid)return res.status(401).json({success:false,message:'Incorrect account password. Use the same password you use for NECPRA sign-in.',errorCode:'MONEY_STEP_UP_FAILED'});if(user.mfaEnabled){if(!otp)return res.status(428).json({success:false,message:'Enter the 6-digit authenticator code to continue.',errorCode:'MONEY_OTP_REQUIRED'});authenticator.options={...authenticator.options,window:1};if(otp.length!==6||!user.mfaSecret||!authenticator.verify({token:otp,secret:user.mfaSecret}))return res.status(401).json({success:false,message:'Invalid or expired authenticator code. Open your authenticator app and enter the current 6-digit code.',errorCode:'MONEY_OTP_FAILED'});}const secret=moneyJwtSecret();if(!secret)return res.status(503).json({success:false,message:'Money security is not configured',errorCode:'MONEY_SECURITY_NOT_CONFIGURED'});const stepUpToken=jwt.sign({userId:Number(userId),type:'money_step_up'},secret,{expiresIn:'10m'});return ok(res,{stepUpToken,expiresIn:600},200);}));
@@ -554,6 +554,9 @@ router.post('/requests',wrap(async(req,res)=>{
  const User=d.Users;
  let recipient=null;
  if(User)recipient=await User.findOne({where:{phone:{[d.Op.or]:[phone,'+'+phone,'0'+phone.slice(3)]}}});
+ if(recipient&&d.UserBlock&&await d.UserBlock.findOne({where:{[d.Op.or]:[{blockerId:recipient.id,blockedId:userId},{blockerId:userId,blockedId:recipient.id}]}})){
+  return res.status(403).json({success:false,message:'You cannot send a payment request to this person'});
+ }
  const requester=User?await User.findByPk(userId,{attributes:['id','phone','username','firstName','lastName','isVerified']}):null;
  if(requester?.phone){try{if(normalizePhone(requester.phone)===phone)return res.status(400).json({success:false,message:'You cannot create a payment request to your own number'});}catch(_){}}
  const dayStart=new Date(Date.now()-24*60*60*1000);
@@ -610,7 +613,7 @@ stk.registerModule('money',{
  },
  async onFailed(tx){
   const d=db();
-  if(tx.txType==='payment_request'){const R=await d.MoneyRequest.findByPk(tx.reference);if(R&&R.status==='requested')await R.update({status:'expired',metadata:{...(R.metadata||{}),failureCode:tx.resultCode,failureDescription:tx.resultDesc}});}
+  if(tx.txType==='payment_request'){const R=await d.MoneyRequest.findByPk(tx.reference);if(R&&R.status==='requested')await R.update({metadata:{...(R.metadata||{}),failureCode:tx.resultCode,failureDescription:tx.resultDesc}});}
   else{const C=await d.MoneyContribution.findByPk(tx.reference);if(C&&C.status==='pending')await C.update({status:'failed',metadata:{...(C.metadata||{}),failureCode:tx.resultCode,failureDescription:tx.resultDesc}});}
  }
 });

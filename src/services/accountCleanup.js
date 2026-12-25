@@ -27,6 +27,7 @@ async function handOverGroups(sequelize, userId) {
 
 // Abuse reports are deliberately not listed: open moderation cases are kept.
 const STEPS = [
+  ['saved location', 'UPDATE "Users" SET "latitude" = NULL, "longitude" = NULL, "locationUpdatedAt" = NULL WHERE id = :userId'],
   ['group memberships', `DELETE FROM chat_participants WHERE "userId" = :userId AND "chatId" IN (SELECT id FROM chats WHERE type = 'group')`],
   ['legacy group memberships', 'DELETE FROM "GroupMembers" WHERE "userId" = :userId'],
   ['messages', 'UPDATE "Messages" SET "isDeleted" = true WHERE "senderId" = :userId'],
@@ -74,4 +75,32 @@ async function removeProfileImages(user) {
   }
 }
 
-module.exports = { removePersonalRecords, removeProfileImages };
+// Chat attachments this person sent. Only files from the chat upload folders, and never one that another
+// person's message also refers to (for example a forwarded photo). Attachments whose address exists only
+// inside end-to-end encrypted text are invisible to the server and cannot be found here.
+const CHAT_ASSET = /\/(image|video|raw)\/upload\/(?:[^/"\\\s]+\/)*?(necpa\/files\/[^"\\\s?#]+)/g;
+
+async function removeChatMedia(sequelize, userId) {
+  const { deleteFromCloudinary, isConfigured } = require('./cloudinaryService');
+  if (typeof isConfigured === 'function' && !isConfigured()) return 0;
+  const select = (sql, replacements) => sequelize.query(sql, { replacements, type: 'SELECT' });
+  const rows = await select('SELECT row_to_json(m)::text AS body FROM "Messages" m WHERE m."senderId" = :userId', { userId });
+  const assets = new Map();
+  for (const { body } of rows) {
+    for (const [, type, path] of String(body).matchAll(CHAT_ASSET)) {
+      // Raw files keep their extension in the public id; images and videos do not.
+      const id = type === 'raw' ? path : path.replace(/\.[^./]+$/, '');
+      assets.set(id, type);
+    }
+  }
+  let removed = 0;
+  for (const [id, type] of assets) {
+    const shared = await select(
+      'SELECT 1 FROM "Messages" m WHERE m."senderId" <> :userId AND position(:id in row_to_json(m)::text) > 0 LIMIT 1',
+      { userId, id });
+    if (!shared.length && await deleteFromCloudinary(id, type)) removed++;
+  }
+  return removed;
+}
+
+module.exports = { removePersonalRecords, removeProfileImages, removeChatMedia };

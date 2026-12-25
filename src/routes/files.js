@@ -22,6 +22,7 @@ const fs      = require('fs');
 const crypto  = require('crypto');
 const cloudinaryService = require('../services/cloudinaryService');
 const persistentUploads = require('../services/persistentUploads');
+const { recordUpload } = require('../services/uploadLedger');
 
 // FIX (UPLOAD-EPHEMERAL-DISK): this route used to always write to local disk.
 // Render's filesystem is ephemeral — files vanish on every restart/redeploy
@@ -122,6 +123,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
             if (!result) {
                 return res.status(502).json({ success: false, message: 'Upload to Cloudinary failed' });
             }
+            await recordUpload(req.user?.id || req.user?.userId, result);
             return res.status(201).json({
                 success: true,
                 message: 'File uploaded successfully',
@@ -186,6 +188,7 @@ router.post('/upload-multiple', upload.array('files', 10), async (req, res) => {
                 const folder = `necpa/files/${type === 'file' ? 'other' : type}s`;
                 const result = await cloudinaryService.uploadToCloudinary(f.buffer, { folder });
                 if (!result) return null;
+                await recordUpload(req.user?.id || req.user?.userId, result);
                 return { url: result.url, publicId: result.publicId, filename: result.publicId,
                          originalName: f.originalname, mimeType: f.mimetype, size: f.size, type };
             }));
