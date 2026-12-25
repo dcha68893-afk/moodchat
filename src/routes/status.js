@@ -53,6 +53,22 @@ const uid = req => Number(req.user?.userId || req.user?.id);
 const cleanList = (value, max = 100) => Array.isArray(value) ? value.map(String).filter(Boolean).slice(0, max) : [];
 const safeUrl = value => typeof value === 'string' && /^https?:\/\/\S+$/i.test(value) ? value.slice(0, 2000) : null;
 
+// PRIVACY: only the creator may see how many people viewed a status. One choke point for
+// every response of this router. Vibes are a public feed, so their counts stay visible.
+function hideViewCounts(body, viewerId) {
+  return JSON.parse(JSON.stringify(body, (key, v) => {
+    if (!v || typeof v !== 'object' || !('viewCount' in v) || !('userId' in v)) return v;
+    if (Number(v.userId) === viewerId) return v;
+    const { viewCount, ...rest } = v;
+    return rest;
+  }));
+}
+router.use((req, res, next) => {
+  const send = res.json.bind(res);
+  res.json = body => send(req.path.startsWith('/vibes') || body === undefined ? body : hideViewCounts(body, uid(req)));
+  next();
+});
+
 async function ownerPayload(status) {
   const UserModel = Users();
   const user = UserModel ? await memo('owners', String(status.userId), () => UserModel.findByPk(status.userId, { attributes: ['id', 'username', 'displayName', 'avatar'] }).catch(() => null)) : null;
@@ -490,7 +506,8 @@ async function recordView(req, res) {
   if (created) { await status.increment('viewCount'); await status.reload(); }
   const io = global.__socketIO;
   if (created && io) io.to('user:' + status.userId).emit('status:viewed', { storyId: status.id, viewCount: Number(status.viewCount || 0), viewerId });
-  return res.json({ success: true, created, viewCount: Number(status.viewCount || 0), data: { created, viewCount: Number(status.viewCount || 0) } });
+  // The viewer learns only that the view was recorded, never the total.
+  return res.json({ success: true, created, data: { created } });
 }
 router.post('/view', authenticateToken, requireUser, recordView);
 router.post('/:statusId/view', authenticateToken, requireUser, recordView);
@@ -498,8 +515,8 @@ router.post('/:statusId/view', authenticateToken, requireUser, recordView);
 router.get('/:statusId/viewers', authenticateToken, requireUser, apiRateLimiter, asyncHandler(async (req, res) => {
   const status = await Status().findByPk(Number(req.params.statusId));
   if (!status) return res.status(404).json({ success: false, message: 'Status not found' });
-  // Everyone can see the view COUNT (it is part of the status payload); only the creator sees WHO viewed.
-  if (status.userId !== uid(req)) return res.status(403).json({ success: false, message: 'Only the creator can see who viewed this status.', viewCount: Number(status.viewCount || 0) });
+  // Only the creator sees who viewed and how many.
+  if (status.userId !== uid(req)) return res.status(403).json({ success: false, message: 'Only the creator can see who viewed this status.' });
   const View = M('StatusView');
   const views = View ? await View.findAll({ where: { statusId: status.id }, order: [['viewedAt', 'DESC']], limit: 500 }) : [];
   const UserModel = Users();

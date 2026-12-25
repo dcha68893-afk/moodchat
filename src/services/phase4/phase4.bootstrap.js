@@ -111,12 +111,6 @@ function _registerRoutes(app, groupStory, wsService, logger) {
     }
   });
 
-  // Story viewers list
-  app.get('/api/status/:storyId/viewers', (req, res) => {
-    const viewers = groupStory._storyViews.getViewers(req.params.storyId);
-    res.json({ viewers, viewCount: viewers.length });
-  });
-
   // Group online count
   app.get('/api/groups/:groupId/online', (req, res) => {
     const count = groupStory._rooms.memberCount(req.params.groupId);
