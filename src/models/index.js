@@ -2079,6 +2079,9 @@ if (status.coreOperational) {
 
 // ===== EXPORT =====
 module.exports = {
+  // Every loaded model is reachable by name. Without this, db.UserReport, db.MessageReport, db.PinnedMessage,
+  // db.ScheduledMessage, db.PushSubscription etc. were undefined and those features failed. Getters below still win.
+  ...db.models,
   ...db,
   sequelize,
   Sequelize,

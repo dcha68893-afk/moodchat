@@ -17,6 +17,10 @@ const allow=(c,roles)=>{if(!roles.includes(c.role))throw err(403,'Your Chama rol
 const audit=(id,actor,action,type,entity,details={},t)=>w("INSERT INTO chama_audit_events(circle_id,actor_id,action,entity_type,entity_id,details,created_at) VALUES(:id,:actor,:action,:type,:entity,CAST(:details AS JSONB),NOW())",{id,actor,action,type,entity:String(entity||''),details:JSON.stringify(details)},t);
 const threshold=n=>Math.max(1,Math.floor(Number(n)/2)+1);
 async function tally(type,id,t){const r=await q("SELECT vote,COUNT(*)::int AS count FROM chama_governance_votes WHERE request_type=:type AND request_id=:id GROUP BY vote",{type,id},t);return {approve:Number(r.find(x=>x.vote==='approve')?.count||0),reject:Number(r.find(x=>x.vote==='reject')?.count||0)};}
+// Google Play build (its WebView user agent carries "NecpraPlay"): no loan features at all. Elsewhere loans are
+// records only; NECPRA never lends or transfers loan money.
+const isPlay=req=>/NecpraPlay/.test(req.get('user-agent')||'');
+router.use((req,res,next)=>isPlay(req)&&/^\/circles\/[^/]+\/loans(\/|$)/i.test(req.path)?res.status(403).json({success:false,message:'Chama loans are not available in this version of the app.',errorCode:'LOANS_UNAVAILABLE'}):next());
 router.use((req,res,next)=>['GET','HEAD','OPTIONS'].includes(req.method)?next():requireAdult(req,res,next));
 
 const userModel=()=>{const m=db();return m.User||m.Users||(m.sequelize&&m.sequelize.models&&(m.sequelize.models.Users||m.sequelize.models.User))||null;};
@@ -35,7 +39,7 @@ router.get('/circles/:id/dashboard',wrap(async(req,res)=>{
  const me=uid(req),nm=await names([...members.map(x=>x.userId),...requests.map(x=>x.requestedBy),...loans.map(x=>x.borrowerId)]);
  res.json({success:true,me,circle:{id:c.c.id,name:c.c.name,targetAmount:Number(c.c.targetAmount||0)},role:c.role,summary:{members:members.length,balance:Number(totals[0]?.balance||0),expenses:Number(totals[0]?.expenses||0)},
   members:members.map(x=>({...x,name:nm.name(x.userId),avatar:nm.avatar(x.userId),isYou:Number(x.userId)===me})),funds,goals,
-  loans:loans.map(x=>({...x,borrowerName:nm.name(x.borrowerId),isYou:Number(x.borrowerId)===me})),
+  loans:(isPlay(req)?[]:loans).map(x=>({...x,borrowerName:nm.name(x.borrowerId),isYou:Number(x.borrowerId)===me})),
   requests:requests.map(x=>({...x,requestedByName:nm.name(x.requestedBy),isYou:Number(x.requestedBy)===me})),meetings});
 }));
 
@@ -90,8 +94,8 @@ router.post('/circles/:id/requests/:rid/settle',wrap(async(req,res)=>{
 
 router.post('/circles/:id/loans',wrap(async(req,res)=>{
  const actor=uid(req),id=req.params.id;await circle(id,actor);
- const principal=amount(req.body?.principal),rate=Number(req.body?.interestRate||0),months=Number(req.body?.termMonths||1),purpose=clean(req.body?.purpose);
- if(!purpose||!Number.isFinite(rate)||rate<0||rate>100||!Number.isInteger(months)||months<1||months>60)throw err(400,'Provide purpose, interest rate (0–100%) and term (1–60 months).');
+ const principal=amount(req.body?.principal),rate=Number(req.body?.interestRate||0),months=Number(req.body?.termMonths),purpose=clean(req.body?.purpose);
+ if(!purpose||!Number.isFinite(rate)||rate<0||rate>100||!Number.isInteger(months)||months<3||months>60)throw err(400,'Provide purpose, interest rate (0–100%) and term (3–60 months).');
  const r=await q("INSERT INTO chama_loans(circle_id,borrower_id,principal,interest_rate,term_months,purpose,status,applied_at,created_at,updated_at) VALUES(:id,:actor,:principal,:rate,:months,:purpose,'voting',NOW(),NOW(),NOW()) RETURNING id,principal,interest_rate AS \"interestRate\",term_months AS \"termMonths\",purpose,status",{id,actor,principal,rate,months,purpose});
  await audit(id,actor,'loan.applied','loan',r[0].id,{principal,rate,months});res.status(201).json({success:true,loan:r[0]});
 }));

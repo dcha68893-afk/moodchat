@@ -32,7 +32,7 @@ module.exports = (sequelize, DataTypes) => {
       tableName: 'marketplace_orders', modelName: 'Order', timestamps: true, underscored: true, freezeTableName: true,
       indexes: [
         { fields: ['buyer_id'] }, { fields: ['seller_id'] }, { fields: ['product_id'] }, { fields: ['status'] },
-        { fields: ['created_at'] }, { fields: ['invoice_number'], unique: true },
+        { fields: ['createdAt'] }, { fields: ['invoice_number'], unique: true },
       ],
     }
   );

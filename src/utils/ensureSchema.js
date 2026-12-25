@@ -24,6 +24,20 @@ const { DataTypes, QueryTypes } = require('sequelize');
 // Only columns that are ADDED after the initial table creation need to be here.
 // Order matters for ENUM types (create type before addColumn).
 const REQUIRED_COLUMNS = [
+  // ModerationLog model columns: the fallback table used actorId/targetId, so sequelize.sync()
+  // aborted on the "performedBy" index and every later model was skipped.
+  {
+    table: 'ModerationLogs', column: 'performedBy',
+    sql: `ALTER TABLE "ModerationLogs" ADD COLUMN IF NOT EXISTS "performedBy" INTEGER`,
+  },
+  {
+    table: 'ModerationLogs', column: 'targetUserId',
+    sql: `ALTER TABLE "ModerationLogs" ADD COLUMN IF NOT EXISTS "targetUserId" INTEGER`,
+  },
+  {
+    table: 'ModerationLogs', column: 'messageId',
+    sql: `ALTER TABLE "ModerationLogs" ADD COLUMN IF NOT EXISTS "messageId" INTEGER`,
+  },
 
   // ── Users ──────────────────────────────────────────────────────────────────
   {
@@ -647,8 +661,9 @@ const REQUIRED_TABLES = [
     sql: `CREATE TABLE IF NOT EXISTS "ModerationLogs" (
       "id"          SERIAL PRIMARY KEY,
       "groupId"     INTEGER,
-      "actorId"     INTEGER,
-      "targetId"    INTEGER,
+      "performedBy" INTEGER,
+      "targetUserId" INTEGER,
+      "messageId"   INTEGER,
       "action"      VARCHAR(100) NOT NULL,
       "reason"      TEXT,
       "metadata"    JSONB,
