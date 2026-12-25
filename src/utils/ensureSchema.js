@@ -1807,6 +1807,21 @@ async function ensureSchema(sequelize) {
     }
   }
 
+  // ── 6. Repair group creators saved as plain members ────────────────────────
+  // POST /chats used to add the creator with the default role. createdBy is
+  // the group owner (and moves on ownership transfer), so this never
+  // overrides a deliberate demotion.
+  try {
+    await sequelize.query(
+      `UPDATE chat_participants p SET role = 'admin', "updatedAt" = NOW()
+         FROM chats c
+        WHERE c.id = p."chatId" AND c.type = 'group'
+          AND c."createdBy" = p."userId" AND p.role = 'member'`
+    );
+  } catch (err) {
+    console.warn(`${tag} ⚠️  Could not repair group creator roles: ${err.message}`);
+  }
+
   if (added === 0 && created === 0 && typeFixed === 0 && defaultsFixed === 0 && enumsFixed === 0) {
     console.log(`${tag} ✅ Schema is up to date — nothing to add`);
   } else {

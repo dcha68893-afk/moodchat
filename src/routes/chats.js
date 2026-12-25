@@ -867,6 +867,9 @@ router.post(
             const participantRecords = allParticipants.map(participantId => ({
                 chatId: chat.id,
                 userId: participantId,
+                // The creator administers the group; without this the server's role checks
+                // (announcements, disappearing messages, communities) refused them.
+                role: participantId === userId ? 'admin' : 'member',
                 joinedAt: new Date(),
                 createdAt: new Date(),
                 updatedAt: new Date()

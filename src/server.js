@@ -4756,6 +4756,13 @@ class Application {
         // Serve the folder, and when a file's disk copy is gone (Render's disk is ephemeral) serve it from its database copy.
         try {
             const persistentUploads = require('./services/persistentUploads');
+            // An uploaded SVG/HTML/XML file must never run scripts on this origin.
+            this.app.use('/uploads', (req, res, next) => {
+                if (/\.(svgz?|html?|xhtml|xml)$/i.test(decodeURIComponent(req.path).trim())) {
+                    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+                }
+                next();
+            });
             this.app.use('/uploads', persistentUploads.serveMissingFromDb);
             this.app.use('/uploads', express.static(require('path').join(process.cwd(), 'uploads'), {
                 maxAge: config.get('NODE_ENV') === 'production' ? '7d' : 0,

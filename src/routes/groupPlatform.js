@@ -351,30 +351,74 @@ router.post('/communities', async (req, res) => {
   return res.status(201).json({ success: true, data: { communityId: community.metadata.community.id, chatId: community.id, community: community.metadata.community } });
 });
 
+const COMMUNITY_ADMINS = ['admin', 'owner'];
+
+// Community roots the caller belongs to. Looked up from the caller's own
+// memberships, so it never depends on how many groups exist in total.
+async function myCommunities(userId) {
+  const rows = await ChatParticipant.findAll({ where: { userId }, attributes: ['chatId', 'role'] });
+  if (!rows.length) return [];
+  const roles = new Map(rows.map(r => [Number(r.chatId), r.role]));
+  const chats = await Chat.findAll({ where: { id: [...roles.keys()], type: 'group' } });
+  return chats
+    .filter(c => c.isActive !== false && c.metadata?.communityRoot && c.metadata?.community?.id)
+    .map(c => ({ root: c, role: roles.get(Number(c.id)) }));
+}
+
+async function myCommunity(communityId, userId) {
+  return (await myCommunities(userId)).find(x => String(x.root.metadata.community.id) === String(communityId)) || null;
+}
+
+router.get('/communities', async (req, res) => {
+  const mine = await myCommunities(uid(req));
+  return res.json({ success: true, data: mine.map(({ root, role }) => ({
+    communityId: root.metadata.community.id, chatId: root.id, name: root.metadata.community.name,
+    canManage: COMMUNITY_ADMINS.includes(role),
+  })) });
+});
+
 router.get('/communities/:communityId', async (req, res) => {
-  const userId = uid(req);
-  const roots = await Chat.findAll({ where: { type: 'group' }, limit: 200 });
-  const root = roots.find(c => c.metadata?.communityRoot && String(c.metadata?.community?.id) === String(req.params.communityId));
-  if (!root) return res.status(404).json({ success: false, message: 'Community not found' });
-  if (!(await participant(root.id, userId))) return res.status(403).json({ success: false, message: 'Community access denied' });
-  const groups = roots.filter(c => String(c.metadata?.groupPlatform?.communityId || '') === String(req.params.communityId));
-  return res.json({ success: true, data: { community: root.metadata.community, rootChatId: root.id, groups } });
+  const found = await myCommunity(req.params.communityId, uid(req));
+  if (!found) return res.status(404).json({ success: false, message: 'Community not found' });
+  const attached = await Chat.findAll({ where: {
+    type: 'group',
+    [Op.and]: db.sequelize.where(db.sequelize.json('metadata.groupPlatform.communityId'), String(req.params.communityId)),
+  } });
+  // Name and picture only: community members are not necessarily members of these groups.
+  const groups = attached.filter(c => c.isActive !== false).map(c => ({ id: c.id, name: c.name, avatar: c.avatar || null }));
+  return res.json({ success: true, data: { community: found.root.metadata.community, rootChatId: found.root.id, groups } });
 });
 
 router.post('/communities/:communityId/groups/:chatId', async (req, res) => {
   const userId = uid(req);
-  const roots = await Chat.findAll({ where: { type: 'group' }, limit: 200 });
-  const root = roots.find(c => c.metadata?.communityRoot && String(c.metadata?.community?.id) === String(req.params.communityId));
-  if (!root || !(await participant(root.id, userId))) return res.status(403).json({ success: false, message: 'Community admin permission required' });
-  const rootParticipant = await participant(root.id, userId);
-  if (!['admin', 'owner'].includes(rootParticipant.role)) return res.status(403).json({ success: false, message: 'Community admin permission required' });
-  const group = await Chat.findByPk(req.params.chatId);
-  if (!group || group.type !== 'group') return res.status(404).json({ success: false, message: 'Group not found' });
+  if (!/^\d{1,9}$/.test(req.params.chatId)) return res.status(400).json({ success: false, message: 'Invalid group id' });
+  const found = await myCommunity(req.params.communityId, userId);
+  if (!found || !COMMUNITY_ADMINS.includes(found.role)) return res.status(403).json({ success: false, message: 'Community admin permission required' });
+  const access = await groupAccess(req.params.chatId, userId);
+  if (!manager(access)) return res.status(403).json({ success: false, message: 'You must be an admin of the group you are adding' });
+  if (access.chat.metadata?.communityRoot) return res.status(400).json({ success: false, message: 'A community cannot be added to a community' });
+  const state = featureState(access.chat);
+  state.communityId = String(req.params.communityId);
+  await saveFeatures(access.chat, state);
+  await emitChat(access.chat.id, 'group:community:updated', { chatId: access.chat.id, communityId: state.communityId });
+  return res.json({ success: true, data: { chatId: access.chat.id, communityId: state.communityId } });
+});
+
+router.delete('/communities/:communityId/groups/:chatId', async (req, res) => {
+  const userId = uid(req);
+  if (!/^\d{1,9}$/.test(req.params.chatId)) return res.status(400).json({ success: false, message: 'Invalid group id' });
+  const found = await myCommunity(req.params.communityId, userId);
+  const access = await groupAccess(req.params.chatId, userId);
+  if (!manager(access) && !(found && COMMUNITY_ADMINS.includes(found.role))) return res.status(403).json({ success: false, message: 'Admin permission required' });
+  const group = access ? access.chat : await Chat.findByPk(req.params.chatId);
+  if (!group || group.type !== 'group' || String(featureState(group).communityId) !== String(req.params.communityId)) {
+    return res.status(404).json({ success: false, message: 'Group is not in this community' });
+  }
   const state = featureState(group);
-  state.communityId = req.params.communityId;
+  state.communityId = null;
   await saveFeatures(group, state);
-  await emitChat(group.id, 'group:community:updated', { chatId: group.id, communityId: req.params.communityId });
-  return res.json({ success: true, data: { chatId: group.id, communityId: req.params.communityId } });
+  await emitChat(group.id, 'group:community:updated', { chatId: group.id, communityId: null });
+  return res.json({ success: true, data: { chatId: group.id, communityId: null } });
 });
 
 // ---------------------------------------------------------------------------

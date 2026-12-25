@@ -266,9 +266,19 @@ class GroupStoryRealtimeService extends EventEmitter {
     const userId = socket.handshake?.auth?.userId || socket.data?.userId || null;
     if (!userId) return;
 
+    // SECURITY: the client chooses groupId, so membership (and admin rights for moderation) is checked
+    // against the database before any group event is honoured.
+    const onMember = (event, adminOnly, handler) => socket.on(event, async data => {
+      try {
+        if (await this._canAct(data && data.groupId, userId, adminOnly)) await handler(data);
+      } catch (err) {
+        console.warn('[GroupStory] %s refused:', event, err.message);
+      }
+    });
+
     // ── Group room join/leave ───────────────────────────────────────────────
 
-    socket.on('group:join_room', data => {
+    onMember('group:join_room', false, data => {
       const { groupId } = data || {};
       if (!groupId) return;
       this._rooms.joinRoom(socket, groupId);
@@ -278,7 +288,7 @@ class GroupStoryRealtimeService extends EventEmitter {
       }, socket.id);
     });
 
-    socket.on('group:leave_room', data => {
+    onMember('group:leave_room', false, data => {
       const { groupId } = data || {};
       if (!groupId) return;
       this._rooms.leaveRoom(socket, groupId);
@@ -287,7 +297,7 @@ class GroupStoryRealtimeService extends EventEmitter {
       });
     });
 
-    socket.on('group:rejoin', data => {
+    onMember('group:rejoin', false, data => {
       const { groupId } = data || {};
       if (!groupId) return;
       this._rooms.joinRoom(socket, groupId);
@@ -296,7 +306,7 @@ class GroupStoryRealtimeService extends EventEmitter {
 
     // ── Group messaging with server-side moderation ────────────────────────
 
-    socket.on('group:send_message', async data => {
+    onMember('group:send_message', false, async data => {
       const { groupId, message } = data || {};
       if (!groupId || !message) return;
 
@@ -317,7 +327,7 @@ class GroupStoryRealtimeService extends EventEmitter {
 
     // ── Group moderation actions ───────────────────────────────────────────
 
-    socket.on('group:kick', data => {
+    onMember('group:kick', true, data => {
       const { groupId, targetUserId, reason } = data || {};
       if (!groupId || !targetUserId) return;
       // Kick target from room
@@ -328,7 +338,7 @@ class GroupStoryRealtimeService extends EventEmitter {
       this.emit('group:kicked', { groupId, targetUserId, by: userId });
     });
 
-    socket.on('group:ban', data => {
+    onMember('group:ban', true, data => {
       const { groupId, targetUserId, reason, durationMs } = data || {};
       if (!groupId || !targetUserId) return;
       this._moderation.ban(groupId, targetUserId, { reason, durationMs });
@@ -336,20 +346,20 @@ class GroupStoryRealtimeService extends EventEmitter {
       this._wsService.sendToUser(targetUserId, 'group:banned', { groupId, reason, durationMs, timestamp: Date.now() }).catch(() => {});
     });
 
-    socket.on('group:mute', data => {
+    onMember('group:mute', true, data => {
       const { groupId, targetUserId, durationMs } = data || {};
       if (!groupId || !targetUserId) return;
       this._moderation.mute(groupId, targetUserId, durationMs);
       this._rooms.emitToGroup(groupId, 'group:mute', { groupId, targetUserId, durationMs, mutedBy: userId, timestamp: Date.now() });
     });
 
-    socket.on('group:slow_mode', data => {
+    onMember('group:slow_mode', true, data => {
       const { groupId, intervalMs } = data || {};
       if (!groupId) return;
       this._rooms.emitToGroup(groupId, 'group:slow_mode', { groupId, intervalMs, timestamp: Date.now() });
     });
 
-    socket.on('group:role_update', data => {
+    onMember('group:role_update', true, data => {
       const { groupId, targetUserId, role } = data || {};
       if (!groupId || !targetUserId) return;
       this._rooms.emitToGroup(groupId, 'group:role_update', { groupId, targetUserId, role, updatedBy: userId, timestamp: Date.now() });
@@ -358,13 +368,13 @@ class GroupStoryRealtimeService extends EventEmitter {
 
     // ── Group presence / typing ────────────────────────────────────────────
 
-    socket.on('group:typing', data => {
+    onMember('group:typing', false, data => {
       const { groupId, isTyping } = data || {};
       if (!groupId) return;
       this._rooms.emitToGroup(groupId, 'group:typing', { groupId, userId, isTyping: !!isTyping, timestamp: Date.now() }, socket.id);
     });
 
-    socket.on('group:presence_subscribe', data => {
+    onMember('group:presence_subscribe', false, data => {
       const { groupId } = data || {};
       if (!groupId) return;
       this._rooms.joinRoom(socket, groupId);
@@ -398,6 +408,19 @@ class GroupStoryRealtimeService extends EventEmitter {
     socket.on('disconnect', () => {
       this._rooms.removeSocket(socket.id);
     });
+  }
+
+  async _canAct(groupId, userId, adminOnly) {
+    const chatId = Number(groupId), uid = Number(userId);
+    if (!Number.isInteger(chatId) || !Number.isInteger(uid) || chatId < 1) return false;
+    const { sequelize } = require('../../models');
+    const rows = await sequelize.query(
+      `SELECT p.role FROM chat_participants p JOIN chats c ON c.id = p."chatId"
+        WHERE p."chatId" = :chatId AND p."userId" = :uid AND c.type = 'group' LIMIT 1`,
+      { replacements: { chatId, uid }, type: sequelize.QueryTypes.SELECT }
+    );
+    if (!rows.length) return false;
+    return !adminOnly || ['owner', 'admin', 'moderator'].includes(String(rows[0].role));
   }
 
   _findSocketsForUser(userId) {
