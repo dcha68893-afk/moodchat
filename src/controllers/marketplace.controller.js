@@ -925,6 +925,7 @@ class MarketplaceController {
                         const product = await T.findByPk(item.product_id);
                         if (!product) return next(new AppError('Product not found', 404));
                         const qty = parseInt(item.quantity) || 0;
+                        if (qty <= 0) return next(new AppError(`Invalid quantity for "${product.title}"`, 400));
                         const flashActive = product.isFlashSale && product.flashSalePrice != null &&
                             (!product.flashSaleEnd || new Date(product.flashSaleEnd) > new Date());
                         const unitPrice = parseFloat(flashActive ? product.flashSalePrice : product.price) || 0;

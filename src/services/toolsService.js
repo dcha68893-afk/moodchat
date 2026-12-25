@@ -14,7 +14,7 @@
 const path    = require('path');
 const fs      = require('fs');
 const crypto  = require('crypto');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto');
 const logger  = require('../utils/logger');
 
 // ── Use project-standard error classes ───────────────────────────────────────

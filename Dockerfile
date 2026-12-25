@@ -29,4 +29,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 # node src/server.js directly bypassed migrations/, which is why the database
 # could contain an older chat_participants schema while the model expected
 # hiddenAt/clearedAt.
-CMD ["sh", "-c", "npm run db:migrate && node src/server.js"]
+CMD ["sh", "-c", "npm run db:migrate && node -r ./src/bootstrap-runtime.js src/server.js"]

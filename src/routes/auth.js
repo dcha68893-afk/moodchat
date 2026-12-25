@@ -926,7 +926,8 @@ router.post('/forgot-password', asyncHandler(async (req, res) => {
             success: true,
             message: 'If an account exists with this email, a password reset link has been sent',
             // REMOVE the line below before going to production — it exposes the token
-            ...(process.env.NODE_ENV !== 'production' && { resetToken })
+            // Never hand the token to the caller unless explicitly enabled for local testing.
+            ...(process.env.NODE_ENV !== 'production' && process.env.EXPOSE_RESET_TOKEN === 'true' && { resetToken })
         });
     } catch (error) {
         console.error('❌ Forgot password error:', error);

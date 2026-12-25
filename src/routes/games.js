@@ -6,6 +6,7 @@ const express = require('express');
 const router = express.Router();
 const { paymentLimiter } = require('../middleware/rateLimiter');
 const stk = require('../services/mpesaStkService');
+const { Op } = require('sequelize');
 // ── CRITICAL: Inject global.__socketIO into req.io so all handlers can emit ──
 router.use((req, _, next) => { if (!req.io) req.io = global.__socketIO || null; next(); });
 
@@ -102,44 +103,33 @@ router.post('/progress', async (req, res) => {
     const userId = req.user?.id || req.userId;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
+    let { xp, coins } = req.body;
     const {
-      xp, level, coins, gems, streak, dayIndex, lastClaim,
+      level, streak, dayIndex, lastClaim,
       avatar, achievements, shopOwned, bestScores,
       totalGames, totalPockets, totalLevels,
     } = req.body;
 
     const rec = await getOrCreate(userId);
 
-    // ── Anti-cheat: session window check ─────────────────────────────────
-    const now = Date.now();
-    const sessionStart = rec.lastSessionAt ? new Date(rec.lastSessionAt).getTime() : 0;
-    const inSameSession = (now - sessionStart) < 60 * 60 * 1000; // 1 hour
-
+    // ── Anti-cheat: cap every save, including the first one after an idle period ──
+    const gems = undefined;
     let isFlagged = rec.isFlagged;
-
-    if (inSameSession) {
-      const xpGain    = (xp    ?? rec.xp)    - rec.xp;
-      const coinGain  = (coins ?? rec.coins) - rec.coins;
-      if (xpGain > MAX_XP_PER_HOUR || coinGain > MAX_COINS_PER_HOUR) {
+    const capped = (value, current, maxGain) => {
+      if (value === undefined || value === null) return undefined;
+      const n = Math.floor(Number(value));
+      if (!Number.isFinite(n) || n < 0) return undefined;
+      const ceiling = Number(current || 0) + maxGain;
+      if (n > ceiling) {
         isFlagged = true;
-        console.warn(`[games] Anti-cheat flag userId=${userId} xpGain=${xpGain} coinGain=${coinGain}`);
-        // Cap the gains instead of rejecting entirely
-        const cappedXp    = rec.xp    + Math.min(xpGain, MAX_XP_PER_HOUR);
-        const cappedCoins = rec.coins + Math.min(coinGain, MAX_COINS_PER_HOUR);
-        await rec.update({
-          xp: cappedXp, level, coins: cappedCoins, gems,
-          streak, dayIndex, lastClaim, avatar,
-          achievements: achievements || rec.achievements,
-          shopOwned:    shopOwned    || rec.shopOwned,
-          bestScores:   bestScores   || rec.bestScores,
-          totalGames, totalPockets, totalLevels,
-          isFlagged,
-          lastSessionXp:    cappedXp,
-          lastSessionCoins: cappedCoins,
-        });
-        return res.json({ ok: true, flagged: true });
+        console.warn(`[games] Anti-cheat flag userId=${userId} claimed=${n} allowed=${ceiling}`);
       }
-    }
+      return Math.min(n, ceiling);
+    };
+    xp = capped(xp, rec.xp, MAX_XP_PER_HOUR);
+    // Coins and gems are server-owned (purchases, spending): a client save can never set them.
+    // The web and Android games keep their own earned coins on the device and only post best scores.
+    coins = undefined;
 
     // Normal save
     await rec.update({
@@ -163,7 +153,7 @@ router.post('/progress', async (req, res) => {
       lastSessionAt:    new Date(),
     });
 
-    return res.json({ ok: true });
+    return res.json({ ok: true, ...(isFlagged && !rec.previous('isFlagged') ? { flagged: true } : {}) });
   } catch (err) {
     console.error('[games] POST /progress:', err.message);
     return res.status(500).json({ error: 'Server error' });
@@ -608,8 +598,12 @@ router.post('/progress/coins/spend',paymentLimiter,async(req,res)=>{
     const amount=Math.max(1,Math.min(10000,Math.floor(Number(req.body?.amount)||0)));
     const reason=String(req.body?.reason||'game-item').slice(0,80);
     const rec=await getOrCreate(userId);
-    if(Number(rec.coins||0)<amount)return res.status(409).json({error:'Not enough coins',coins:Number(rec.coins||0)});
-    await rec.update({coins:Number(rec.coins||0)-amount,lastSessionAt:new Date()});
+    // One conditional UPDATE: two simultaneous spends can never use the same coins.
+    const [spent]=await GameProgress.update(
+      {coins:GameProgress.sequelize.literal('coins - '+amount),lastSessionAt:new Date()},
+      {where:{userId,coins:{[Op.gte]:amount}}});
+    await rec.reload();
+    if(!spent)return res.status(409).json({error:'Not enough coins',coins:Number(rec.coins||0)});
     return res.json({ok:true,coins:Number(rec.coins||0),reason});
   }catch(err){console.error('[games] POST /progress/coins/spend:',err.message);return res.status(500).json({error:'Server error'});}
 });
@@ -685,13 +679,18 @@ async function gamesPaymentCallback(req,res){
     if(code!==0){
       await tx.update({metadata:{...(tx.metadata||{}),status:'failed',resultCode:code,resultDesc:String(cb.ResultDesc||'Payment failed').slice(0,500)}});return res.json({ResultCode:0,ResultDesc:'Accepted'});
     }
-    const wallet=Wallet?await Wallet.findByPk(tx.walletId):null;if(!wallet)return res.json({ResultCode:0,ResultDesc:'Accepted'});
     const coins=Math.max(0,Number(tx.metadata?.gameCoins)||Math.floor(Number(tx.amount)*2));
-    const nextBalance=Number(wallet.balance||0)+Number(tx.amount||0);
-    await wallet.update({balance:nextBalance});
-    await tx.update({balanceAfter:nextBalance,metadata:{...(tx.metadata||{}),status:'completed',receipt:get('MpesaReceiptNumber','TransactionReceipt')||null,completedAt:new Date().toISOString()}});
-    const rec=await getOrCreate(tx.userId);await rec.update({coins:Number(rec.coins||0)+coins,lastSessionAt:new Date()});
-    emitTo(req,tx.userId,'games:coins:credited',{coins,totalCoins:Number(rec.coins||0),reference:tx.reference});
+    const rec=await getOrCreate(tx.userId);
+    // Coins are the product: the KES paid is NOT added back to the player's withdrawable wallet.
+    // The row lock makes simultaneous or repeated callbacks credit only once.
+    const credited=await WalletTxCb.sequelize.transaction(async t=>{
+      const row=await WalletTxCb.findByPk(tx.id,{transaction:t,lock:t.LOCK.UPDATE});
+      if(String(row?.metadata?.status||'')!=='pending')return false;
+      await row.update({metadata:{...(row.metadata||{}),status:'completed',receipt:get('MpesaReceiptNumber','TransactionReceipt')||null,completedAt:new Date().toISOString()}},{transaction:t});
+      await rec.increment('coins',{by:coins,transaction:t});
+      return true;
+    });
+    if(credited){await rec.reload();emitTo(req,tx.userId,'games:coins:credited',{coins,totalCoins:Number(rec.coins||0),reference:tx.reference});}
     return res.json({ResultCode:0,ResultDesc:'Accepted'});
   }catch(err){console.error('[games] payment callback:',err.stack||err.message);return res.json({ResultCode:0,ResultDesc:'Accepted'});}
 }
@@ -700,11 +699,19 @@ router.post('/coins/payment-callback',gamesPaymentCallback);
 // itself belongs to NECPRA, so the player's KES wallet balance is NOT credited (the old callback also did that).
 stk.registerModule('games',{
   async onPaid(tx){
-    if(tx.payload&&tx.payload.coinsCredited)return;
     const coins=Math.max(0,Number(tx.payload&&tx.payload.coins)||Math.floor(Number(tx.amount)*2));
     const rec=await getOrCreate(tx.payerUserId);
-    await rec.update({coins:Number(rec.coins||0)+coins,lastSessionAt:new Date()});
-    await tx.update({payload:{...(tx.payload||{}),coinsCredited:true,coinsCreditedAt:new Date().toISOString()}});
+    // Callback and reconciler can run at the same time: lock the payment row, then check and credit together.
+    const credited=await tx.constructor.sequelize.transaction(async t=>{
+      const row=await tx.constructor.findByPk(tx.id,{transaction:t,lock:t.LOCK.UPDATE});
+      if(!row||row.payload?.coinsCredited)return false;
+      await rec.increment('coins',{by:coins,transaction:t});
+      await rec.update({lastSessionAt:new Date()},{transaction:t,fields:['lastSessionAt']});
+      await row.update({payload:{...(row.payload||{}),coinsCredited:true,coinsCreditedAt:new Date().toISOString()}},{transaction:t});
+      return true;
+    });
+    if(!credited)return;
+    await rec.reload();
     emitTo({io:global.__socketIO||null},tx.payerUserId,'games:coins:credited',{coins,totalCoins:Number(rec.coins||0),reference:tx.reference});
   }
 });
