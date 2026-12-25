@@ -809,7 +809,7 @@ router.post('/refresh', asyncHandler(async (req, res) => {
 router.post('/logout', authenticateToken, asyncHandler(async (req, res) => {
     const refreshToken = req.body.refreshToken;
     if (refreshToken) {
-        await tokenService.invalidateRefreshToken(refreshToken);
+        await tokenService.deleteRefreshToken(refreshToken);
     }
 
     // FIX (logout on one device silently logged out every other device
@@ -837,10 +837,7 @@ router.post('/logout', authenticateToken, asyncHandler(async (req, res) => {
         try {
             const TokenModel = tokenService.getTokenModel();
             if (TokenModel) {
-                await TokenModel.update(
-                    { isRevoked: true },
-                    { where: { userId, tokenType: 'refresh', isRevoked: false } }
-                );
+                await TokenModel.destroy({ where: { userId, tokenType: 'refresh' } });
             }
         } catch (revokeErr) {
             console.warn('[Auth] Could not revoke all refresh tokens on logout (non-fatal):', revokeErr.message);
@@ -1098,6 +1095,8 @@ router.post('/reset-password', asyncHandler(async (req, res) => {
             resetTokenExpiry: null
         });
         await passwordHistoryService.recordPasswordHash(user.id, hashedPassword);
+        // A reset is often a response to a stolen session: end every existing one.
+        await tokenService.revokeAllUserTokens(user.id);
 
         _slog('✅ Password reset successful for user:', user.id);
 

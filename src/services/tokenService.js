@@ -135,6 +135,7 @@ class TokenService {
     try {
       const decoded = jwt.verify(token, this.accessSecret);
       if (decoded.type && decoded.type !== 'access') return { valid: false, error: 'INVALID_TOKEN_TYPE', message: 'Token type must be "access"' };
+      if (require('./tokenBlacklistService').isRevokedInMemory(token, decoded)) return { valid: false, error: 'INVALID_TOKEN', message: 'Token has been revoked' };
       return { valid: true, decoded };
     } catch (error) {
       return { valid: false, error: error.name === 'TokenExpiredError' ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN', message: error.message };
@@ -273,6 +274,26 @@ class TokenService {
     }
     TokenService.refreshTokenStore.delete(token);
     return { valid: true, source: 'memory', affectedRows: 1 };
+  }
+
+  /**
+   * Sign a user out everywhere (password reset, account deletion). Refresh rows are DELETED, not
+   * flagged: a flagged row is still accepted for the rotation grace window.
+   */
+  async revokeAllUserTokens(userId) {
+    const TokenModel = this.getTokenModel();
+    if (TokenModel) await TokenModel.destroy({ where: { userId, tokenType: 'refresh' } });
+    for (const [token, stored] of TokenService.refreshTokenStore) {
+      if (String(stored.userId) === String(userId)) TokenService.refreshTokenStore.delete(token);
+    }
+    await require('./tokenBlacklistService').revokeAccessTokensIssuedBefore(userId);
+  }
+
+  /** Logout: delete the row so the rotation grace window cannot sign the device back in. */
+  async deleteRefreshToken(token) {
+    const TokenModel = this.getTokenModel();
+    if (TokenModel) await TokenModel.destroy({ where: { token, tokenType: 'refresh' } });
+    TokenService.refreshTokenStore.delete(token);
   }
 
   async hasKnownDevice(userId, userAgent) {

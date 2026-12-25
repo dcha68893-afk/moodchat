@@ -430,10 +430,9 @@ if (this.environment === 'production' || this.isRender) {
     // Check for pattern matching (e.g., subdomains)
     checkPatternMatch(origin) {
         // AFTER — works regardless of NODE_ENV, uses isRender flag as backup
-if (origin.includes('.onrender.com') && (this.environment === 'production' || this.isRender)) {
-    _slog(`🌐 CORS: Allowing Render subdomain: ${origin}`);
-    return true;
-}
+        // SECURITY: never allow origins by substring. `.includes('.onrender.com')` let ANY Render app
+        // (and hosts like x.onrender.com.attacker.com) make credentialed requests. Extra origins
+        // belong in FRONTEND_URL / CORS_ORIGINS, matched exactly.
         
         // Check for localhost with any port in development
         if (this.environment !== 'production') {
@@ -3358,7 +3357,7 @@ this.publicRoutes = [
         // Initialize auth service - USE THE IMPORTED ONE
         this.authService = authService;
         const jwtSecret = config.get('JWT_SECRET');
-        _slog('🔧 [RouterManager] Setting JWT_SECRET for authService:', jwtSecret ? jwtSecret.substring(0, 10) + '...' : 'NOT SET');
+        _slog('🔧 [RouterManager] Setting JWT_SECRET for authService:', jwtSecret ? 'SET' : 'NOT SET');
         this.authService.JWT_SECRET = jwtSecret;
         
         // Create auth middleware manager
@@ -4566,13 +4565,6 @@ class Application {
                     if (corsManager.isOriginAllowed(origin)) {
                         isAllowed = true;
                     }
-                    // Also check for Render frontend explicitly
-                    else if (origin === 'https://nexipa.onrender.com' ||
-                             origin === 'https://nexipa.onrender.com/' ||
-                             origin.includes('localhost:5500') ||
-                             origin.includes('127.0.0.1:5500')) {
-                        isAllowed = true;
-                    }
                 }
                 
                 if (isAllowed) {
@@ -4598,52 +4590,6 @@ class Application {
         
         // 1. CORS middleware - FIRST (CRITICAL)
         this.app.use(cors(corsOptions));
-        
-        // 1.5 Force CORS headers for all responses (especially important for login)
-        this.app.use((req, res, next) => {
-            // Store original end function
-            const originalEnd = res.end;
-            const originalJson = res.json;
-            const originalSend = res.send;
-            
-            // Override end to ensure CORS headers are always set
-            res.end = function(...args) {
-                const origin = req.headers.origin;
-                if (origin && (origin === 'https://nexipa.onrender.com' ||
-                               origin.includes('localhost:5500') ||
-                               origin.includes('127.0.0.1:5500'))) {
-                    res.setHeader('Access-Control-Allow-Origin', origin);
-                    res.setHeader('Access-Control-Allow-Credentials', 'true');
-                }
-                originalEnd.apply(this, args);
-            };
-            
-            // Override json to ensure CORS headers
-            res.json = function(data) {
-                const origin = req.headers.origin;
-                if (origin && (origin === 'https://nexipa.onrender.com' ||
-                               origin.includes('localhost:5500') ||
-                               origin.includes('127.0.0.1:5500'))) {
-                    res.setHeader('Access-Control-Allow-Origin', origin);
-                    res.setHeader('Access-Control-Allow-Credentials', 'true');
-                }
-                return originalJson.call(this, data);
-            };
-            
-            // Override send to ensure CORS headers
-            res.send = function(data) {
-                const origin = req.headers.origin;
-                if (origin && (origin === 'https://nexipa.onrender.com' ||
-                               origin.includes('localhost:5500') ||
-                               origin.includes('127.0.0.1:5500'))) {
-                    res.setHeader('Access-Control-Allow-Origin', origin);
-                    res.setHeader('Access-Control-Allow-Credentials', 'true');
-                }
-                return originalSend.call(this, data);
-            };
-            
-            next();
-        });
         
         // 2. Handle preflight requests - CRITICAL FIX: Properly handle Authorization header
         this.app.options('*', (req, res) => {
