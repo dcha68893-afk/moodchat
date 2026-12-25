@@ -1725,6 +1725,14 @@ async function ensureSchema(sequelize) {
     }
   }
 
+  // One reporter must be able to report several members of the same group. Done here as well as in a
+  // migration, because the column pass above skips SQL for columns that already exist.
+  try {
+    await sequelize.query('DROP INDEX IF EXISTS "group_reports_reporter_group_unique"');
+  } catch (err) {
+    console.warn(`${tag} ⚠️  Could not drop group_reports_reporter_group_unique: ${err.message}`);
+  }
+
   // ── 3. Fix columns whose type was wrong from creation (UUID → INTEGER) ─────
   let typeFixed = 0;
   for (const { table, column, arrayType } of REQUIRED_TYPE_FIXES) {

@@ -529,6 +529,14 @@ router.post('/:chatId/report', async (req, res) => {
 
   let reportId = null;
   try {
+    // A repeat tap while the first report is still open is not a second report.
+    const [open] = await db.sequelize.query(
+      `SELECT "id" FROM "GroupReports" WHERE "groupId" = :groupId AND "reporterId" = :reporterId
+          AND "reportedUserId" = :targetId AND "status" = 'pending' LIMIT 1`,
+      { replacements: { groupId: access.chat.id, reporterId: userId, targetId } }
+    );
+    if (open?.[0]) return res.status(200).json({ success: true, data: { reported: true, reportId: open[0].id, duplicate: true } });
+
     const [rows] = await db.sequelize.query(
       `INSERT INTO "GroupReports" ("groupId","reporterId","reportedUserId","reason","details","status","createdAt","updatedAt")
        VALUES (:groupId,:reporterId,:targetId,:reason,:details,'pending',NOW(),NOW()) RETURNING "id"`,
@@ -541,6 +549,9 @@ router.post('/:chatId/report', async (req, res) => {
   }
 
   await audit(access.chat, userId, 'member_reported', { targetId, reason, reportId });
+
+  try { await require('./admin').notifyAdmins('New group member report', `A group member was reported for ${reason.replace(/_/g, ' ')}.`, { reportId, chatId: access.chat.id }); }
+  catch (e) { console.warn('[groupPlatform] admin notification failed:', e.message); }
 
   // Notify ONLY admins/owners — never the reported user or other members.
   try {

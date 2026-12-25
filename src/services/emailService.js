@@ -17,7 +17,8 @@ function _getTransporter() {
         port: parseInt(SMTP_PORT || '587'),
         secure: parseInt(SMTP_PORT || '587') === 465,
         auth: { user: SMTP_USER, pass: SMTP_PASS },
-        tls: { rejectUnauthorized: false },
+        // Verify the mail server's certificate. Set SMTP_ALLOW_SELF_SIGNED=true only for a private test server.
+        tls: { rejectUnauthorized: process.env.SMTP_ALLOW_SELF_SIGNED !== 'true' },
     });
     return _transporter;
 }

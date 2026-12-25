@@ -549,6 +549,49 @@ router.patch('/status-reports/:id', asyncHandler(async (req, res) => {
   res.json({ success: true });
 }));
 
+// ── Members reported inside groups ───────────────────────────────────────────
+// Group admins could review these, but the platform admin could not - so a report about a group's own
+// owner or admin was never acted on.
+router.get('/group-reports', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const status = ['pending', 'reviewed', 'actioned', 'dismissed'].includes(String(req.query.status)) ? String(req.query.status) : 'pending';
+  const [rows] = await db.sequelize.query(
+    `SELECT "id","groupId","reporterId","reportedUserId","reason","details","status","createdAt"
+       FROM "GroupReports" WHERE "status" = :status ORDER BY "createdAt" DESC LIMIT 100`,
+    { replacements: { status } }
+  );
+  const names = await usernames(rows.flatMap(r => [r.reporterId, r.reportedUserId]));
+  res.json({ success: true, data: rows.map(r => ({
+    ...r, reporterName: names[r.reporterId] || null, reportedName: names[r.reportedUserId] || null,
+  })) });
+}));
+
+router.patch('/group-reports/:id', asyncHandler(async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const action = String(req.body?.action || '');
+  if (!['suspend', 'unsuspend', 'dismiss'].includes(action)) return res.status(400).json({ success: false, message: 'action must be suspend, unsuspend or dismiss' });
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ success: false, message: 'Report not found' });
+  const [rows] = await db.sequelize.query('SELECT "reportedUserId" FROM "GroupReports" WHERE "id" = :id', { replacements: { id } });
+  if (!rows.length) return res.status(404).json({ success: false, message: 'Report not found' });
+  const target = rows[0].reportedUserId;
+  if (action !== 'dismiss' && !target) return res.status(409).json({ success: false, message: 'This old report does not record who was reported' });
+  if (action === 'suspend') {
+    const failed = await suspendUser(target);
+    if (failed) return res.status(failed.code).json({ success: false, message: failed.message });
+  }
+  if (action === 'unsuspend') {
+    const user = await Users.findByPk(target);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    await user.update({ isBanned: false });
+  }
+  await db.sequelize.query(
+    'UPDATE "GroupReports" SET "status" = :status, "reviewedBy" = :by, "reviewedAt" = NOW(), "updatedAt" = NOW() WHERE "id" = :id',
+    { replacements: { status: { suspend: 'actioned', unsuspend: 'reviewed', dismiss: 'dismissed' }[action], by: callerId(req), id } }
+  );
+  res.json({ success: true });
+}));
+
 router.notifyAdmins = notifyAdmins;
 
 module.exports = router;

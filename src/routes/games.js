@@ -623,6 +623,11 @@ router.post('/coins/mpesa/stk',paymentLimiter,async(req,res)=>{
     // NECPRA is distributed directly from its website/shared APK, not through Google Play.
     // M-Pesa coin purchases are enabled for authenticated browser and direct-APK clients.
     // Keep the environment kill switch so the operator can pause purchases globally if needed.
+    // Google Play Payments: the Play build (WebView UA "NecpraPlay") must never start an M-Pesa coin purchase.
+    // Web and the direct-download APK are unaffected.
+    if(/NecpraPlay/.test(String(req.headers['user-agent']||''))){
+      return res.status(403).json({error:'Coins are earned by playing in this version of the app.',code:'COIN_PURCHASE_NOT_IN_PLAY_BUILD'});
+    }
     if(String(process.env.GAME_COIN_PURCHASE_ENABLED||'true').toLowerCase()==='false'){
       return res.status(503).json({error:'Coin purchases are temporarily unavailable. Please try again later.',code:'COIN_PURCHASE_UNAVAILABLE'});
     }
