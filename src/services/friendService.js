@@ -87,9 +87,25 @@ async function isBlocked(userA, userB, options = {}) {
         LIMIT 1`,
       { replacements: p, transaction: options.transaction }
     );
+    if (rows.length > 0) return true;
+  } catch (error) {
+    if (!/blocked_at|column .* does not exist/i.test(error?.message || '')) throw error;
+  }
+
+  // The app's Block buttons (profile block and "report and block") write to "UserBlocks", not to
+  // friends.blocked_at, so both stores must be checked or a blocked user can still send messages.
+  try {
+    const [rows] = await sequelize.query(
+      `SELECT 1
+         FROM "UserBlocks"
+        WHERE ("blockerId" = :a AND "blockedId" = :b)
+           OR ("blockerId" = :b AND "blockedId" = :a)
+        LIMIT 1`,
+      { replacements: p, transaction: options.transaction }
+    );
     return rows.length > 0;
   } catch (error) {
-    if (/blocked_at|column .* does not exist/i.test(error?.message || '')) return false;
+    if (/relation .*UserBlocks.* does not exist/i.test(error?.message || '')) return false;
     throw error;
   }
 }

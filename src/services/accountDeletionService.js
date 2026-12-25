@@ -38,6 +38,8 @@ const _getUsers = () => {
   return db.User || db.Users || db.sequelize?.models?.Users || db.sequelize?.models?.User;
 };
 
+const { removePersonalRecords, removeProfileImages } = require('./accountCleanup');
+
 const RETENTION_DAYS = 30;
 
 /**
@@ -99,8 +101,15 @@ async function requestDeletion(userId, { password, confirmation, req } = {}) {
       };
     }
   } catch (e) {
+    // Only a deployment without wallet tables may skip this; any other error must not lose someone's money.
+    if (!/relation .* does not exist/i.test(e.message)) {
+      console.error('[AccountDeletion] wallet check failed:', e.message);
+      return { success: false, status: 503, message: 'We could not check your wallet balance. Please try again shortly.' };
+    }
     console.warn('[AccountDeletion] wallet check skipped:', e.message);
   }
+
+  await removeProfileImages(user).catch(e => console.warn('[AccountDeletion] Image cleanup failed:', e.message));
 
   const originalEmail = user.email;
   const anonymizedEmail = `deleted_${user.id}@deleted.necpa.local`;
@@ -114,6 +123,9 @@ async function requestDeletion(userId, { password, confirmation, req } = {}) {
       lastName: null,
       avatar: null,
       bio: null,
+      coverPhoto: null,
+      dateOfBirth: null,
+      registrationPin: null,
       fcmToken: null,
       mfaSecret: null,
       mfaEnabled: false,
@@ -163,41 +175,9 @@ async function requestDeletion(userId, { password, confirmation, req } = {}) {
     console.warn('[AccountDeletion] Failed to blacklist access token:', e.message);
   }
 
-  try {
-    if (db.Messages) {
-      await db.Messages.update({ isDeleted: true }, { where: { senderId: userId } });
-    }
-  } catch (e) {
-    console.warn('[AccountDeletion] Failed to mark messages deleted:', e.message);
-  }
+  // Group ownership handover, memberships, messages, friends, blocks, profile, push tokens and keys.
+  await removePersonalRecords(db.sequelize, userId);
 
-  try {
-    if (db.GroupMembers) {
-      await db.GroupMembers.destroy({ where: { userId } });
-    }
-  } catch (e) {
-    console.warn('[AccountDeletion] Failed to remove group memberships:', e.message);
-  }
-
-  try {
-    if (db.Settings) {
-      await db.Settings.destroy({ where: { userId } });
-    }
-  } catch (e) {
-    console.warn('[AccountDeletion] Failed to remove settings row:', e.message);
-  }
-
-  // FIX (delete account left the device live): push tokens / web-push subscriptions kept delivering to the phone, the
-  // account's public E2E keys stayed published, and open sockets kept the session alive until they dropped on their own.
-  // Each step is independent and best-effort so one missing table never blocks the deletion itself.
-  for (const [label, sql] of [
-    ['device push tokens',  'DELETE FROM device_push_tokens WHERE "userId" = :userId'],
-    ['web push subscriptions', 'DELETE FROM push_subscriptions WHERE "userId" = :userId'],
-    ['public encryption keys', 'DELETE FROM user_encryption_keys WHERE "userId" = :userId'],
-  ]) {
-    try { await db.sequelize.query(sql, { replacements: { userId } }); }
-    catch (e) { console.warn('[AccountDeletion] Failed to remove ' + label + ':', e.message); }
-  }
   try {
     const ws = require('./webSocketService');
     const ids = ws.onlineUsers && ws.onlineUsers.get(Number(userId));
@@ -286,6 +266,9 @@ async function purgeExpiredAccounts() {
         }
       }
 
+      // Covers accounts deleted before the cleanup was complete (group ownership must move before the user row goes).
+      await removePersonalRecords(sequelize, userId);
+
       // message_backups (see the Backup & Restore fix — table created by
       // migration 20260918090000-create-message-backups.js).
       try {
@@ -300,8 +283,9 @@ async function purgeExpiredAccounts() {
       // require it for thread integrity — deleting only the payload is
       // still a meaningful improvement over an indefinite soft-delete.
       try {
-        if (db.Messages) {
-          await db.Messages.update(
+        const Message = db.Message || db.Messages;
+        if (Message) {
+          await Message.update(
             { content: null, mediaUrl: null },
             { where: { senderId: userId } }
           ).catch(() => {});
