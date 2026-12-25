@@ -26,6 +26,8 @@ const redis = require('redis');
 
 // Create Redis client if REDIS_URL is set
 let redisClient;
+let firstReady;
+let hasConnected = false;
 
 if (process.env.REDIS_URL) {
   try {
@@ -47,6 +49,8 @@ if (process.env.REDIS_URL) {
         console.error('[RateLimiter] Redis error (using in-memory fallback until ready):', e && e.message);
       }
     });
+
+    firstReady = new Promise((resolve) => redisClient.once('ready', () => { hasConnected = true; resolve(); }));
 
     redisClient.connect().catch(console.error);
 
@@ -100,7 +104,13 @@ class ResilientStore {
 function makeStore(prefix) {
   if (!redisClient) return undefined;
   return new ResilientStore(new RedisStore({
-    sendCommand: (...args) => redisClient.sendCommand(args),
+    // RedisStore loads its Lua scripts as soon as it is constructed, before the connection is up. With the
+    // offline queue disabled that rejected with "The client is offline" twice per limiter on every boot.
+    // Wait for the first connect instead; later outages still fail fast and use the memory fallback.
+    sendCommand: async (...args) => {
+      if (!hasConnected) await firstReady;
+      return redisClient.sendCommand(args);
+    },
     prefix: `rate-limit:${prefix}:`,
   }));
 }
