@@ -21,10 +21,10 @@ const OFFICERS=['owner','chairperson','treasurer','secretary'];
 // Other members' loans are officer-only, except while the loan is open for the members' vote.
 const canSeeLoan=(role,me,l)=>OFFICERS.includes(role)||Number(l.borrowerId)===Number(me)||l.status==='voting';
 async function tally(type,id,t){const r=await q("SELECT vote,COUNT(*)::int AS count FROM chama_governance_votes WHERE request_type=:type AND request_id=:id GROUP BY vote",{type,id},t);return {approve:Number(r.find(x=>x.vote==='approve')?.count||0),reject:Number(r.find(x=>x.vote==='reject')?.count||0)};}
-// Google Play build (its WebView user agent carries "NecpraPlay"): no loan features at all. Elsewhere loans are
-// records only; NECPRA never lends or transfers loan money.
+// Chama loan functionality is disabled for every client, not just a user-agent-labelled build.
+// Historical records remain in storage, but all loan endpoints are blocked.
 const isPlay=req=>/NecpraPlay/.test(req.get('user-agent')||'');
-router.use((req,res,next)=>isPlay(req)&&/^\/circles\/[^/]+\/loans(\/|$)/i.test(req.path)?res.status(403).json({success:false,message:'Chama loans are not available in this version of the app.',errorCode:'LOANS_UNAVAILABLE'}):next());
+router.use((req,res,next)=>/^\/circles\/[^/]+\/loans(\/|$)/i.test(req.path)?res.status(410).json({success:false,message:'Chama loan functionality has been removed.',errorCode:'CHAMA_LOANS_DISABLED'}):next());
 router.use((req,res,next)=>['GET','HEAD','OPTIONS'].includes(req.method)?next():requireAdult(req,res,next));
 
 const userModel=()=>{const m=db();return m.User||m.Users||(m.sequelize&&m.sequelize.models&&(m.sequelize.models.Users||m.sequelize.models.User))||null;};
@@ -43,7 +43,7 @@ router.get('/circles/:id/dashboard',wrap(async(req,res)=>{
  const me=uid(req),nm=await names([...members.map(x=>x.userId),...requests.map(x=>x.requestedBy),...loans.map(x=>x.borrowerId)]);
  res.json({success:true,me,circle:{id:c.c.id,name:c.c.name,targetAmount:Number(c.c.targetAmount||0)},role:c.role,summary:{members:members.length,balance:Number(totals[0]?.balance||0),expenses:Number(totals[0]?.expenses||0)},
   members:members.map(x=>({...x,name:nm.name(x.userId),avatar:nm.avatar(x.userId),isYou:Number(x.userId)===me})),funds,goals,
-  loans:(isPlay(req)?[]:loans.filter(x=>canSeeLoan(c.role,me,x))).map(x=>({...x,borrowerName:nm.name(x.borrowerId),isYou:Number(x.borrowerId)===me})),
+  loans:[],
   requests:requests.map(x=>({...x,requestedByName:nm.name(x.requestedBy),isYou:Number(x.requestedBy)===me})),meetings});
 }));
 
@@ -165,7 +165,7 @@ router.post('/circles/:id/meetings',wrap(async(req,res)=>{
 }));
 router.get('/circles/:id/meetings',wrap(async(req,res)=>{await circle(req.params.id,uid(req));const meetings=await q("SELECT id,title,notes,starts_at AS \"startsAt\",status FROM chama_meetings WHERE circle_id=:id ORDER BY starts_at DESC LIMIT 100",{id:req.params.id});res.json({success:true,meetings});}));
 router.get('/circles/:id/report',wrap(async(req,res)=>{
- await circle(req.params.id,uid(req));const id=req.params.id;
+ const reportRole=await circle(req.params.id,uid(req));allow(reportRole,['owner','chairperson','treasurer','secretary']);const id=req.params.id;
  const [totals,byType,monthly,members,loans]=await Promise.all([
  q("SELECT (COALESCE((SELECT SUM(amount) FROM money_contributions WHERE circle_id=:id AND status='paid'),0)+COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE 0 END),0))::numeric(15,2) AS income,COALESCE(SUM(CASE WHEN direction='out' THEN amount ELSE 0 END),0)::numeric(15,2) AS expenditure,(COALESCE((SELECT SUM(amount) FROM money_contributions WHERE circle_id=:id AND status='paid'),0)+COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0))::numeric(15,2) AS balance FROM chama_ledger_entries WHERE circle_id=:id AND status='posted'",{id}),
  q("SELECT entry_type AS type,direction,COUNT(*)::int AS transactions,SUM(amount)::numeric(15,2) AS total FROM chama_ledger_entries WHERE circle_id=:id AND status='posted' GROUP BY entry_type,direction ORDER BY entry_type",{id}),
@@ -236,7 +236,7 @@ router.post('/circles/:id/extended/:recordId/action',wrap(async(req,res)=>{
  });res.json({success:true,message});
 }));
 router.get('/circles/:id/insights',wrap(async(req,res)=>{
- const id=req.params.id,c=await circle(id,uid(req)),actor=uid(req);
+ const id=req.params.id,c=await circle(id,uid(req)),actor=uid(req);allow(c,['owner','chairperson','treasurer']);
  const [memberRows,repayments,loans,totals,schedules]=await Promise.all([
  q("SELECT m.user_id AS user_id,COUNT(c.id)::int AS paid_count,COALESCE(SUM(c.amount),0)::numeric(15,2) AS paid_total FROM money_circle_members m LEFT JOIN money_contributions c ON c.circle_id=m.circle_id AND c.contributor_id=m.user_id AND c.status='paid' WHERE m.circle_id=:id AND m.status='active' GROUP BY m.user_id",{id}),
  q("SELECT l.borrower_id,COUNT(r.id)::int AS repayments,COALESCE(SUM(r.amount),0)::numeric(15,2) AS repaid FROM chama_loans l LEFT JOIN chama_loan_repayments r ON r.loan_id=l.id WHERE l.circle_id=:id GROUP BY l.borrower_id",{id}),
