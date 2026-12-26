@@ -43,6 +43,9 @@ module.exports = {
       return;
     }
 
+    // On an empty database Groups/Users are created by the app after migrating: add the foreign key only if present.
+    const fk = name => (tables.some(t => String(t) === name) ? { references: { model: name, key: 'id' } } : {});
+
     await queryInterface.createTable('group_sender_key_distributions', {
       id: {
         type: Sequelize.INTEGER,
@@ -53,7 +56,7 @@ module.exports = {
       groupId: {
         type: Sequelize.INTEGER,
         allowNull: false,
-        references: { model: 'Groups', key: 'id' },
+        ...fk('Groups'),
         onUpdate: 'CASCADE',
         onDelete: 'CASCADE'
       },
@@ -61,7 +64,7 @@ module.exports = {
       ownerUserId: {
         type: Sequelize.INTEGER,
         allowNull: false,
-        references: { model: 'Users', key: 'id' },
+        ...fk('Users'),
         onUpdate: 'CASCADE',
         onDelete: 'CASCADE'
       },
@@ -70,7 +73,7 @@ module.exports = {
       recipientUserId: {
         type: Sequelize.INTEGER,
         allowNull: false,
-        references: { model: 'Users', key: 'id' },
+        ...fk('Users'),
         onUpdate: 'CASCADE',
         onDelete: 'CASCADE'
       },

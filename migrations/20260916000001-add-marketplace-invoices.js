@@ -2,6 +2,8 @@
 
 module.exports = {
   async up(queryInterface, Sequelize) {
+    // empty-database guard: "marketplace_orders" is created from the models on first app start.
+    if (!(await queryInterface.showAllTables()).map(String).includes('marketplace_orders')) return;
     const table = await queryInterface.describeTable('marketplace_orders');
     if (!table.invoice_number) {
       await queryInterface.addColumn('marketplace_orders', 'invoice_number', { type: Sequelize.STRING(40), allowNull: true });

@@ -35,6 +35,8 @@ module.exports = {
     const describe = (name) => queryInterface.describeTable(name).catch(() => null);
     const tables = await queryInterface.showAllTables();
     const hasTable = (name) => tables.some((t) => String(t).toLowerCase() === name.toLowerCase());
+    // Empty database: the app creates both tables, with these columns, from its models on first start.
+    if (!hasTable('Groups') && !hasTable('GroupMembers')) return;
 
     // ── GroupMembers columns ──────────────────────────────────────────────
     const gmCols = await describe('GroupMembers');

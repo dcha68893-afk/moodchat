@@ -17,7 +17,7 @@
 module.exports = {
   async up(queryInterface) {
     await queryInterface.sequelize.query(`
-      ALTER TABLE "Groups" ADD COLUMN IF NOT EXISTS "settings" JSONB NOT NULL DEFAULT '{
+      ALTER TABLE IF EXISTS "Groups" ADD COLUMN IF NOT EXISTS "settings" JSONB NOT NULL DEFAULT '{
         "allowMedia": true,
         "allowCalls": true,
         "allowReactions": true,
@@ -34,7 +34,7 @@ module.exports = {
     `);
 
     await queryInterface.sequelize.query(`
-      ALTER TABLE "Groups" ADD COLUMN IF NOT EXISTS "stats" JSONB NOT NULL DEFAULT '{
+      ALTER TABLE IF EXISTS "Groups" ADD COLUMN IF NOT EXISTS "stats" JSONB NOT NULL DEFAULT '{
         "totalMessages": 0,
         "totalMembers": 0,
         "dailyActiveUsers": 0,

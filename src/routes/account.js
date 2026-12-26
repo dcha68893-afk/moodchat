@@ -89,7 +89,7 @@ router.get('/export', dataExportLimiter, asyncHandler(async (req, res) => {
                 const Friend = db.Friend;
                 if (!Friend) return [];
                 return Friend.findAll({
-                    where: { [Op.or]: [{ requesterId: userId }, { receiverId: userId }] }
+                    where: { [Op.or]: [{ requesterId: userId }, { addresseeId: userId }] }
                 });
             }
         },

@@ -21,6 +21,8 @@
  */
 module.exports = {
   async up(queryInterface, Sequelize) {
+    // empty-database guard: "Groups" is created from the models on first app start.
+    if (!(await queryInterface.showAllTables()).map(String).includes('Groups')) return;
     const has = async (name) => queryInterface.tableExists(name);
 
     // ── GroupTasks ─────────────────────────────────────────────────────────

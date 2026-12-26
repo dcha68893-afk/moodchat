@@ -1140,15 +1140,15 @@ router.post(
                 const existing = await Friend.findOne({
                     where: {
                         [Op.or]: [
-                            { requesterId: userId, receiverId: targetUserId },
-                            { requesterId: targetUserId, receiverId: userId }
+                            { requesterId: userId, addresseeId: targetUserId },
+                            { requesterId: targetUserId, addresseeId: userId }
                         ]
                     }
                 });
                 if (existing) {
-                    await existing.update({ status: 'blocked', requesterId: userId, receiverId: targetUserId, blockedAt: new Date() });
+                    await existing.update({ status: 'blocked', requesterId: userId, addresseeId: targetUserId, blockedAt: new Date() });
                 } else {
-                    await Friend.create({ requesterId: userId, receiverId: targetUserId, status: 'blocked', blockedAt: new Date() });
+                    await Friend.create({ requesterId: userId, addresseeId: targetUserId, status: 'blocked', blockedAt: new Date() });
                 }
             }
 
@@ -1176,7 +1176,7 @@ router.post(
             // file; `Friend` is already destructured from '../models' at the top.
             if (Friend) {
                 const relation = await Friend.findOne({
-                    where: { requesterId: userId, receiverId: targetUserId, status: 'blocked' }
+                    where: { requesterId: userId, addresseeId: targetUserId, status: 'blocked' }
                 });
                 if (relation) await relation.destroy();
             }
@@ -1550,13 +1550,9 @@ router.delete('/devices/revoke-all', apiRateLimiter, asyncHandler(async (req, re
     `UPDATE linked_devices SET "isActive"=false,"updatedAt"=NOW() WHERE "userId"=:userId`,
     { replacements: { userId: req.user.id } }
   );
-  try {
-    await sequelize.query(
-      `UPDATE refresh_tokens SET revoked=true,"revokedAt"=NOW() WHERE "userId"=:userId`,
-      { replacements: { userId: req.user.id } }
-    );
-  } catch(_) {}
-  res.json({ success: true, message: 'All other sessions terminated' });
+  // Sessions live in the Tokens table. A failure here must surface, never report a false success.
+  await require('../services/tokenService').revokeAllUserTokens(req.user.id);
+  res.json({ success: true, message: 'All sessions were signed out. Sign in again on this device.' });
 }));
 
 

@@ -4704,7 +4704,8 @@ class Application {
             const persistentUploads = require('./services/persistentUploads');
             // An uploaded SVG/HTML/XML file must never run scripts on this origin.
             this.app.use('/uploads', (req, res, next) => {
-                if (/\.(svgz?|html?|xhtml|xml)$/i.test(decodeURIComponent(req.path).trim())) {
+                // Allow-list, not block-list: anything that is not a known media/PDF type (.shtml, .xht, .xsl ...) is sandboxed.
+                if (!/\.(jpe?g|png|gif|webp|bmp|heic|heif|pdf|mp3|m4a|aac|ogg|oga|opus|wav|flac|mp4|m4v|mov|webm|3gp|avi|mkv)$/i.test(decodeURIComponent(req.path).trim())) {
                     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
                 }
                 next();

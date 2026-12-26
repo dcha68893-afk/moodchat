@@ -25,10 +25,42 @@ async function handOverGroups(sequelize, userId) {
   }
 }
 
+// A chama must not be left with a deleted owner (only the owner can add members or record cash), and money
+// must not keep flowing to that person's receiving account. Officers take over first, then the longest-standing member.
+async function handOverChamas(sequelize, userId) {
+  const q = (sql, replacements) => sequelize.query(sql, { replacements, type: 'SELECT' });
+  const run = (sql, replacements) => sequelize.query(sql, { replacements });
+  const owned = await q(`SELECT id FROM money_circles WHERE owner_id = :userId AND status::text <> 'cancelled'`, { userId });
+  for (const { id: circleId } of owned) {
+    const [next] = await q(
+      `SELECT m.user_id AS "userId" FROM money_circle_members m
+         JOIN "Users" u ON u.id = m.user_id
+         LEFT JOIN chama_member_roles r ON r.circle_id = m.circle_id AND r.user_id = m.user_id
+        WHERE m.circle_id = :circleId AND m.user_id <> :userId AND m.status::text = 'active' AND u."deletionRequestedAt" IS NULL
+        ORDER BY (CASE r.role::text WHEN 'chairperson' THEN 0 WHEN 'treasurer' THEN 1 WHEN 'secretary' THEN 2 ELSE 3 END), m."createdAt" LIMIT 1`,
+      { circleId, userId });
+    await run(`UPDATE receiving_accounts SET status = 'suspended' WHERE owner_type = 'circle' AND owner_id = :owner AND submitted_by = :userId`,
+      { owner: String(circleId), userId });
+    if (next) {
+      await run(`UPDATE money_circles SET owner_id = :next, "updatedAt" = NOW() WHERE id = :circleId`, { circleId, next: next.userId });
+      await run(`UPDATE money_circle_members SET role = 'owner' WHERE circle_id = :circleId AND user_id = :next`, { circleId, next: next.userId });
+    } else {
+      await run(`UPDATE money_circles SET status = 'cancelled', "updatedAt" = NOW() WHERE id = :circleId`, { circleId });
+    }
+  }
+}
+
 // Abuse reports are deliberately not listed: open moderation cases are kept.
 const STEPS = [
   ['saved location', 'UPDATE "Users" SET "latitude" = NULL, "longitude" = NULL, "locationUpdatedAt" = NULL WHERE id = :userId'],
   ['group memberships', `DELETE FROM chat_participants WHERE "userId" = :userId AND "chatId" IN (SELECT id FROM chats WHERE type = 'group')`],
+  // Contribution and loan records stay (shared financial history); only the membership ends.
+  ['chama memberships', `UPDATE money_circle_members SET status = 'left', role = 'member' WHERE user_id = :userId`],
+  ['chama officer roles', 'DELETE FROM chama_member_roles WHERE user_id = :userId'],
+  // Sales and money records may have to be retained; other people's contact details do not.
+  ['shop customer contacts', `UPDATE duka_customers SET name = 'Removed customer', phone = NULL WHERE shop_id IN (SELECT id FROM duka_shops WHERE owner_id = :userId)`],
+  ['shop supplier contacts', `UPDATE duka_suppliers SET name = 'Removed supplier ' || left(id::text, 8), phone = NULL, notes = NULL WHERE shop_id IN (SELECT id FROM duka_shops WHERE owner_id = :userId)`],
+  ['shop contact details', `UPDATE duka_shops SET phone = NULL, location = NULL, receipt_footer = NULL, status = 'archived' WHERE owner_id = :userId`],
   ['legacy group memberships', 'DELETE FROM "GroupMembers" WHERE "userId" = :userId'],
   ['messages', 'UPDATE "Messages" SET "isDeleted" = true WHERE "senderId" = :userId'],
   ['friends', 'DELETE FROM friends WHERE requester_id = :userId OR receiver_id = :userId'],
@@ -55,6 +87,7 @@ async function removePersonalRecords(sequelize, userId) {
   };
   // Ownership moves first, while the membership rows still exist.
   await attempt('group ownership', () => handOverGroups(sequelize, userId));
+  await attempt('chama ownership', () => handOverChamas(sequelize, userId));
   for (const [label, sql] of STEPS) {
     await attempt(label, () => sequelize.query(sql, { replacements: { userId } }));
   }

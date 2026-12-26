@@ -182,14 +182,10 @@ router.delete('/revoke-all', asyncHandler(async (req, res) => {
     `UPDATE linked_devices SET "isActive"=false, "updatedAt"=NOW() WHERE "userId"=:userId`,
     { replacements: { userId } }
   );
-  try {
-    await sequelize.query(
-      `UPDATE refresh_tokens SET revoked=true,"revokedAt"=NOW() WHERE "userId"=:userId`,
-      { replacements: { userId } }
-    );
-  } catch (_) {}
+  // Sessions live in the Tokens table. A failure here must surface, never report a false success.
+  await require('../services/tokenService').revokeAllUserTokens(userId);
 
-  res.json({ status: 'success', message: 'All other sessions terminated' });
+  res.json({ status: 'success', message: 'All sessions were signed out. Sign in again on this device.' });
 }));
 
 // PATCH /api/devices/:deviceId — rename a linked device

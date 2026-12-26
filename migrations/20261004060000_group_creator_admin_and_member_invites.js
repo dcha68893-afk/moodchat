@@ -2,6 +2,8 @@
 
 module.exports = {
   async up(queryInterface, Sequelize) {
+    // empty-database guard: "chat_participants" is created from the models on first app start.
+    if (!(await queryInterface.showAllTables()).map(String).includes('chat_participants')) return;
     await queryInterface.sequelize.query(
       `UPDATE chat_participants cp
        SET "role" = 'admin', "updatedAt" = NOW()

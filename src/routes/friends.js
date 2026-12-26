@@ -399,6 +399,62 @@ router.post('/requests/:requestId/accept', (req, res) => changeRequest(req, res,
 router.post('/requests/:requestId/reject', (req, res) => changeRequest(req, res, 'reject'));
 router.delete('/requests/:requestId', (req, res) => changeRequest(req, res, 'cancel'));
 
+// Block, unblock and the blocked list, as called by the web chat and Settings. Writes go to "UserBlocks",
+// which message sending, friend search and discovery already enforce.
+const blockTarget = (req) => {
+  const userId = idOf(req);
+  const otherId = Number(req.params.userId);
+  return userId && Number.isInteger(otherId) && otherId > 0 && userId !== otherId ? { userId, otherId } : null;
+};
+
+router.get('/blocked', async (req, res) => {
+  try {
+    const userId = idOf(req);
+    if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
+    const [rows] = await sequelize.query(
+      `SELECT u."id", u."username", u."firstName", u."lastName", u."avatar"
+         FROM "Users" u
+        WHERE u."id" IN (SELECT "blockedId" FROM "UserBlocks" WHERE "blockerId" = :userId
+                         UNION SELECT "receiver_id" FROM "friends" WHERE "requester_id" = :userId AND "blocked_at" IS NOT NULL)
+        ORDER BY u."username" LIMIT 500`,
+      { replacements: { userId } });
+    return res.json({ success: true, data: { blockedUsers: rows }, blockedUsers: rows });
+  } catch (error) {
+    console.error('[Friends] blocked list failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Unable to load blocked users' });
+  }
+});
+
+router.post('/:userId/block', async (req, res) => {
+  try {
+    const ids = blockTarget(req);
+    if (!ids) return res.status(400).json({ success: false, message: 'Invalid user' });
+    if (!await Users.findByPk(ids.otherId, { attributes: ['id'] })) return res.status(404).json({ success: false, message: 'User not found' });
+    await db.models.UserBlock.findOrCreate({ where: { blockerId: ids.userId, blockedId: ids.otherId } });
+    return res.json({ success: true, message: 'User blocked', data: { blocked: true } });
+  } catch (error) {
+    console.error('[Friends] block failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Unable to block user' });
+  }
+});
+
+const unblock = async (req, res) => {
+  try {
+    const ids = blockTarget(req);
+    if (!ids) return res.status(400).json({ success: false, message: 'Invalid user' });
+    await db.models.UserBlock.destroy({ where: { blockerId: ids.userId, blockedId: ids.otherId } });
+    // Blocks made from the older Settings screen live on the friendship row; only the person who blocked may lift one.
+    await sequelize.query('DELETE FROM "friends" WHERE "requester_id" = :userId AND "receiver_id" = :otherId AND "blocked_at" IS NOT NULL',
+      { replacements: ids });
+    return res.json({ success: true, message: 'User unblocked', data: { blocked: false } });
+  } catch (error) {
+    console.error('[Friends] unblock failed:', error.message);
+    return res.status(500).json({ success: false, message: 'Unable to unblock user' });
+  }
+};
+router.post('/:userId/unblock', unblock);
+router.delete('/:userId/block', unblock);
+
 router.delete('/:userId', async (req, res) => {
   const transaction = await sequelize.transaction();
   try {

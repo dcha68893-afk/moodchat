@@ -341,6 +341,17 @@ class AuthService {
 
       if (user) {
         const updates = { lastSeen: new Date(), status: 'online' };
+        // Account pre-hijacking: anyone can register with someone else's e-mail and never verify it.
+        // Google has now proven who owns the address, so whatever the earlier registrant set up
+        // (password, second factor, sessions, push token) must stop working. The real owner keeps
+        // Google sign-in and can set a new password through "Forgot password".
+        const takeover = !user.googleId && !user.isVerified;
+        if (takeover) {
+          Object.assign(updates, {
+            password: crypto.randomBytes(32).toString('hex'), hasLocalPassword: false,
+            mfaEnabled: false, mfaSecret: null, mfaBackupCodes: null, registrationPin: null, fcmToken: null
+          });
+        }
         if (!user.googleId) updates.googleId = googleId;
         if (!user.isVerified) updates.isVerified = true;
         // ROOT-CAUSE FIX (same as above): also backfill firstName/lastName
@@ -352,6 +363,7 @@ class AuthService {
           updates.lastName = googleFamilyName ? String(googleFamilyName).trim().slice(0, 50) : null;
         }
         await user.update(updates);
+        if (takeover) await require('../services/tokenService').revokeAllUserTokens(user.id);
       } else {
         // Derive a unique username from the Google profile since Necpa requires one.
         // FIX (google-signin-rejects-short-names): the Users model only accepts usernames that are

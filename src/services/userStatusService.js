@@ -261,10 +261,10 @@ class UserStatusService {
           const rows = await Friend.findAll({
             where: {
               status: 'accepted',
-              [Op.or]: [{ requesterId }, { receiverId: requesterId }]
+              [Op.or]: [{ requesterId }, { addresseeId: requesterId }]
             }
           });
-          friendIdSet = new Set(rows.map(r => String(r.requesterId === requesterId || String(r.requesterId) === String(requesterId) ? r.receiverId : r.requesterId)));
+          friendIdSet = new Set(rows.map(r => String(r.requesterId === requesterId || String(r.requesterId) === String(requesterId) ? r.addresseeId : r.requesterId)));
         }
       } catch (_) { friendIdSet = null; }
 

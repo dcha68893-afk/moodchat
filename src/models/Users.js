@@ -492,6 +492,9 @@ module.exports = (sequelize, DataTypes) => {
     // object gets serialized (friend lists, group members, search, etc.)
     // must not include it.
     delete values.e2eWrapSecret;
+    // Second-factor secrets: never serialised (responses, data export).
+    delete values.mfaBackupCodes;
+    delete values.registrationPin;
     return values;
   };
 

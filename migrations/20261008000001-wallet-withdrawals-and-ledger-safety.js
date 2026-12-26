@@ -2,6 +2,8 @@
 // Wallet withdrawals table + ledger safety indexes. Idempotent.
 module.exports = {
   async up(queryInterface) {
+    // empty-database guard: "wallet_transactions" is created from the models on first app start.
+    if (!(await queryInterface.showAllTables()).map(String).includes('wallet_transactions')) return;
     const q = sql => queryInterface.sequelize.query(sql);
     // user_id must match wallets.user_id (integer in some deployments, uuid in others)
     const [col] = await q(`SELECT data_type FROM information_schema.columns WHERE table_name='wallets' AND column_name='user_id' LIMIT 1`);
