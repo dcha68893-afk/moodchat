@@ -1,3 +1,0 @@
-{
-  "_note": "Unused. config/config.js reads DATABASE_URL from the environment. Never put credentials in this file."
-}
