@@ -149,24 +149,6 @@ router.post('/', asyncHandler(async (req, res) => {
 }));
 
 // ── GET /delivery-status/:messageId — durable sender-side lifecycle check
-// Read ticks must survive reload: put stored ReadReceipts onto the sender's own messages.
-// Readers who turned read receipts off are never revealed.
-async function withReadState(sequelize, rows, userId) {
-  const list = rows.map(r => (typeof r.toJSON === 'function' ? r.toJSON() : r));
-  const mine = list.filter(m => Number(m.senderId) === Number(userId)).map(m => Number(m.id)).filter(Boolean);
-  if (!mine.length) return list;
-  const receipts = await sequelize.query(
-    `SELECT r."messageId" AS id, MIN(r."readAt") AS "readAt" FROM "ReadReceipts" r JOIN "Users" u ON u.id = r."userId"
-      WHERE r."messageId" IN (:mine) AND r."userId" != :userId
-        AND COALESCE(u."settings"::jsonb -> 'privacy' ->> 'readReceipts', 'true') <> 'false'
-      GROUP BY r."messageId"`,
-    { replacements: { mine, userId }, type: sequelize.QueryTypes.SELECT }
-  ).catch(err => { console.error('[messages] read state lookup failed:', err && err.message); return []; });
-  const readAt = new Map(receipts.map(r => [Number(r.id), r.readAt]));
-  for (const m of list) if (readAt.has(Number(m.id))) Object.assign(m, { status: 'read', isRead: true, readAt: readAt.get(Number(m.id)) });
-  return list;
-}
-
 router.get('/delivery-status/:messageId', asyncHandler(async (req, res) => {
   const userId = getUserId(req);
   if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
@@ -182,7 +164,7 @@ router.get('/delivery-status/:messageId', asyncHandler(async (req, res) => {
   if (Number(row.senderId) !== Number(userId) && Number(row.receiverId) !== Number(userId)) {
     return res.status(403).json({ success: false, message: 'Not a participant of this message' });
   }
-  return res.json({ success: true, data: (await withReadState(sequelize, [row], userId))[0] });
+  return res.json({ success: true, data: row });
 }));
 
 // ── GET /:chatId — load conversation history (cursor-paginated) ─────────────
@@ -244,7 +226,7 @@ router.get('/:chatId', asyncHandler(async (req, res) => {
     { replacements, type: sequelize.QueryTypes.SELECT }
   );
 
-  return res.json({ success: true, data: await withReadState(sequelize, rows.reverse(), userId), hasMore: rows.length === limit });
+  return res.json({ success: true, data: rows.reverse(), hasMore: rows.length === limit });
 }));
 
 // ── GET /:chatId/sync — reconnect catch-up ───────────────────────────────────
@@ -263,7 +245,7 @@ router.get('/:chatId/sync', asyncHandler(async (req, res) => {
       sinceTimestamp: req.query.sinceTimestamp || null,
       limit: safeInt(req.query.limit) || 100,
     });
-    return res.json({ success: true, data: await withReadState(getSequelize(), messages, userId) });
+    return res.json({ success: true, data: messages });
   } catch (err) {
     if (isDbUnavailable(err)) {
       res.set('Retry-After', '5');

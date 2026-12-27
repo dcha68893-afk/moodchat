@@ -338,9 +338,6 @@ router.get(
       };
 
       // If search query is provided and not empty, filter by username/displayName
-      const hidden = await require('../utils/userVisibility').hiddenIds(User.sequelize, req.user.id, { forSearch: true });
-      whereCondition = { id: { [sequelize.Op.notIn]: [req.user.id, ...hidden] } };
-
       if (q && q.trim().length > 0) {
         const searchTerm = q.trim();
         whereCondition = {

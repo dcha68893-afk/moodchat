@@ -11,13 +11,6 @@ const { authenticateToken } = require('../middleware/auth');
 const router = express.Router();
 // SECURITY: every public M-Pesa callback is confirmed with Safaricom before any handler below trusts it.
 router.use(require('../../middleware/mpesaCallbackGuard'));
-// Record keeping only: NECPRA does not take in, send, withdraw or request money from users (website and app).
-// Recording receipts, offline contributions and cancelling an old request still work, as do M-PESA result callbacks.
-const MONEY_OFF = [/^\/wallet\/(transfer|withdraw|topup|top-up|goals)(\/|$)/i, /^\/(marketplace|payments)\/(payment\/)?wallet\/(transfer|withdraw|topup|top-up)(\/|$)/i,
-  /^\/money\/requests\/?$/i, /^\/money\/requests\/[^/]+\/pay\/?$/i, /^\/money\/circles\/[^/]+\/(contributions|prompt)(\/|$)/i];
-router.use((req, res, next) => (req.method === 'POST' && MONEY_OFF.some(re => re.test(req.path)))
-  ? res.status(403).json({ success: false, message: 'NECPRA keeps records only. Pay outside the app, then record the receipt.', errorCode: 'MONEY_MOVEMENT_OFF' })
-  : next());
 
 _slog('🔄 Loading all application routers...');
 

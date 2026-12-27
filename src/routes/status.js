@@ -136,7 +136,7 @@ async function normalizeBody(body, userId) {
   // account-wide default, same as every "default vs. override" pattern
   // elsewhere in this app).
   let settingsPrivacy = null, settingsAllowReplies = null;
-  { // always read: the saved setting is the limit a single post cannot widen
+  if (body.privacy === undefined || body.allowReplies === undefined) {
     try {
       const UsersModel = Users();
       const user = await UsersModel.findByPk(userId, { attributes: ['settings'] });
@@ -153,10 +153,7 @@ async function normalizeBody(body, userId) {
     } catch (_) { /* fall through to this route's existing hardcoded defaults */ }
   }
 
-  let privacy = VALID_PRIVACY.has(body.privacy) ? body.privacy : (settingsPrivacy || 'all_contacts');
-  // Composers always send an audience, which used to override "Who can view my status".
-  if (settingsPrivacy === 'private') privacy = 'private';
-  else if (settingsPrivacy === 'all_contacts' && privacy === 'public') privacy = 'all_contacts';
+  const privacy = VALID_PRIVACY.has(body.privacy) ? body.privacy : (settingsPrivacy || 'all_contacts');
   const content = typeof body.content === 'string' ? body.content.trim().slice(0, MAX_TEXT) : null;
   const topics = cleanList(body.topics, MAX_TOPICS);
   const durationSeconds = Math.min(Math.max(Number(body.durationSeconds) || 7, 3), 20);
@@ -190,7 +187,7 @@ async function normalizeBody(body, userId) {
     durationSeconds,
     publicationTarget,
     vibeExpiresAt,
-    allowReplies: settingsAllowReplies === false ? false : (typeof body.allowReplies === 'boolean' ? body.allowReplies : true),
+    allowReplies: typeof body.allowReplies === 'boolean' ? body.allowReplies : (settingsAllowReplies !== null ? settingsAllowReplies : true),
     allowReactions: body.allowReactions !== false,
     allowSharing: body.allowSharing !== false,
     isPublic: privacy === 'public',

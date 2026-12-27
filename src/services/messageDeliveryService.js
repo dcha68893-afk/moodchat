@@ -117,18 +117,6 @@ class MessageDeliveryService {
   async sendMessage({ chatId, receiverId = null, senderId, content, type = 'text', clientMessageId, replyToId = null, metadata = null, expiresAt = null }) {
     const sequelize = getSequelize();
 
-    // A group admin's mute must hold on every send path, not only /group-messages.
-    if (chatId) {
-      const [g] = await sequelize.query(`SELECT "metadata" FROM "chats" WHERE id = :chatId AND type = 'group'`,
-        { replacements: { chatId }, type: sequelize.QueryTypes.SELECT });
-      let meta = g && g.metadata;
-      if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = null; } }
-      const mute = meta && meta.adminMutes && meta.adminMutes[senderId];
-      if (mute && (mute === true || new Date(mute) > new Date())) {
-        const e = new Error('An admin has muted you in this group'); e.status = 403; e.statusCode = 403; e.code = 'GROUP_MUTED'; throw e;
-      }
-    }
-
     // FIX-STALE-CHAT-ID (identity-resolution consolidation): previously,
     // whenever a chatId was already present in the payload it was trusted
     // unconditionally and receiverId was only consulted when chatId was
