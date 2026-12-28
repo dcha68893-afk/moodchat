@@ -278,6 +278,13 @@ class MessageDeliveryService {
     // timing. No-op for group chats (receiverId legitimately stays NULL —
     // there is no single "other participant").
     let resolvedReceiverId = receiverId ? parseInt(receiverId, 10) : null;
+    // A direct message addressed to its own sender was encrypted to the wrong key: refuse it instead of
+    // delivering something nobody can open.
+    if (resolvedReceiverId && resolvedReceiverId === senderIdInt) {
+      const [direct] = await sequelize.query(`SELECT 1 FROM chats WHERE id = :chatId AND type = 'direct'`,
+        { replacements: { chatId: chatIdInt || 0 }, type: sequelize.QueryTypes.SELECT });
+      if (direct) throw new ValidationError('A direct message cannot be addressed to yourself. Reopen the chat and send again.');
+    }
     if (!resolvedReceiverId) {
       const [otherParticipant] = await sequelize.query(
         `SELECT cp."userId" AS "userId" FROM chat_participants cp

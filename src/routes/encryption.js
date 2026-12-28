@@ -417,32 +417,6 @@ router.get('/keys', asyncHandler(async (req, res) => {
 // "nothing to restore" case, not an error). The client still needs the
 // correct password/wrap-secret to decrypt what's returned — the server
 // never sees the plaintext private key.
-// Encrypted key vault: ciphertext only. The key is derived on the device from the user's own identity key,
-// so the server cannot read it. It lets history open again after signing out and back in.
-let vaultReady = null;
-function ensureVault(sequelize) {
-  if (!vaultReady) vaultReady = sequelize.query(`CREATE TABLE IF NOT EXISTS e2e_vault(user_id INTEGER NOT NULL,
-    name VARCHAR(100) NOT NULL, iv VARCHAR(32) NOT NULL, ct TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY(user_id, name))`).catch(e => { vaultReady = null; throw e; });
-  return vaultReady;
-}
-router.put('/vault', asyncHandler(async (req, res) => {
-  const { name, iv, ct } = req.body || {};
-  if (!/^[cr]:[A-Za-z0-9_+\/=-]{1,90}$/.test(String(name || '')) || typeof iv !== 'string' || iv.length > 32
-      || typeof ct !== 'string' || ct.length > 120000) return res.status(400).json({ success: false, message: 'Invalid vault entry' });
-  const sequelize = getSequelize(); await ensureVault(sequelize);
-  await sequelize.query(`INSERT INTO e2e_vault(user_id,name,iv,ct) VALUES(:userId,:name,:iv,:ct)
-    ON CONFLICT(user_id,name) DO UPDATE SET iv=EXCLUDED.iv, ct=EXCLUDED.ct, updated_at=NOW()`,
-    { replacements: { userId: req.user.id, name, iv, ct } });
-  return res.json({ success: true });
-}));
-router.get('/vault', asyncHandler(async (req, res) => {
-  const sequelize = getSequelize(); await ensureVault(sequelize);
-  const [rows] = await sequelize.query('SELECT iv, ct FROM e2e_vault WHERE user_id = :userId AND name = :name',
-    { replacements: { userId: req.user.id, name: String(req.query.name || '') } });
-  return res.json({ success: true, data: rows[0] || null });
-}));
-
 router.get('/identity-backup', asyncHandler(async (req, res) => {
   const userId    = req.user.id;
   const sequelize = getSequelize();
