@@ -19,6 +19,22 @@ router.use((req, res, next) => (req.method === 'POST' && MONEY_OFF.some(re => re
   ? res.status(403).json({ success: false, message: 'NECPRA keeps records only. Pay outside the app, then record the receipt.', errorCode: 'MONEY_MOVEMENT_OFF' })
   : next());
 
+ // Google Play build: the installed app is intentionally limited to Airtime & Data.
+ // Website sessions retain the full Money/Chama product. The Play WebView identifies
+ // itself with the NecpraPlay user-agent marker used by the existing Play loan gate.
+ router.use((req, res, next) => {
+   const isPlayApp = /NecpraPlay/i.test(String(req.get('user-agent') || ''));
+   const restrictedPlayPath = /^\/(?:money|chama-management|wallet)(?:\/|$)/i.test(req.path);
+   if (isPlayApp && restrictedPlayPath) {
+     return res.status(403).json({
+       success: false,
+       message: 'Money and Chama features are not available in the NECPRA Play app. Use Airtime & Data.',
+       errorCode: 'PLAY_MONEY_FEATURES_DISABLED'
+     });
+   }
+   return next();
+ });
+
 _slog('🔄 Loading all application routers...');
 
 // ===== CONFIGURATION =====
