@@ -1429,6 +1429,8 @@ class MarketplaceController {
             }, txOpts);
 
             if (t) await t.commit();
+            require('../services/emailService').walletReceipt(userId, { kind: 'order_payment', amount: charge, currency: wallet.currency || 'KES',
+                direction: 'debit', reference: ref, description: 'Marketplace order', balanceAfter: newBalance });
             return ok(res, { status: 'paid', charged: charge, balance: newBalance, reference: ref, order_ids: unpaid.map(o => o.id) }, 'Payment successful');
         } catch(e) {
             if (t) await t.rollback().catch(() => {});
@@ -2801,6 +2803,8 @@ async function _creditWalletTopup(checkoutId, receipt, paidAmount) {
             metadata: { ...(tx.metadata || {}), status: 'completed', checkout_request_id: checkoutId, completed_at: new Date().toISOString() },
         }, t ? { transaction: t } : {});
         if (t) await t.commit();
+        require('../services/emailService').walletReceipt(wallet.userId, { kind: 'topup', amount: parseFloat(tx.amount), currency: wallet.currency || 'KES',
+            direction: 'credit', reference: receipt || checkoutId, description: 'Wallet top-up via M-PESA', balanceAfter: newBalance });
         return true;
     } catch(e) {
         if (t) await t.rollback().catch(() => {});
@@ -3575,24 +3579,19 @@ class MarketplaceExtensions {
             let walletCredited = false, manualActionNeeded = false;
             const seq = getSequelize();
             if (order?.paymentMethod === 'wallet' && seq) {
-                const t = await seq.transaction();
+                // Same path as the other refund approval: the hand-written ledger row here had no walletId, so it
+                // failed, rolled the credit back and still marked the refund approved.
                 try {
-                    const Wallet = db.Wallet;
-                    const WalletTransaction = db.WalletTransaction;
-                    const wallet = Wallet ? await Wallet.findOne({ where: { userId: r.buyerId }, transaction: t, lock: t.LOCK.UPDATE }) : null;
-                    if (wallet) {
-                        await wallet.increment('balance', { by: parseFloat(r.amount), transaction: t });
-                        if (WalletTransaction) {
-                            await WalletTransaction.create({
-                                userId: r.buyerId, type: 'credit', amount: r.amount,
-                                reason: 'refund', reference: `REFUND-${r.id}`,
-                                metadata: { refund_id: r.id, order_id: r.orderId },
-                            }, { transaction: t });
-                        }
-                        walletCredited = true;
-                    }
-                    await t.commit();
-                } catch(_) { await t.rollback().catch(()=>{}); }
+                    await require('../services/walletService').creditByReference({
+                        userId: r.buyerId, amount: parseFloat(r.amount), kind: 'refund', reference: `REFUND-${r.id}`,
+                        description: 'Refund for order', orderId: r.orderId || null,
+                        metadata: { refund_id: r.id, order_id: r.orderId, approved_by: req.user.id },
+                    });
+                    walletCredited = true;
+                } catch (e) {
+                    logger.error('[Marketplace] refund wallet credit failed:', e.message);
+                    return next(new AppError('Could not credit the buyer wallet. The refund was not approved; please retry.', 500));
+                }
             } else if (order?.paymentMethod === 'card' || order?.paymentMethod === 'mpesa') {
                 manualActionNeeded = true;
             }
@@ -3840,6 +3839,8 @@ class MarketplaceExtensions {
                 if (t) await t.commit();
             } catch(e) { if (t) await t.rollback().catch(()=>{}); throw e; }
 
+            require('../services/emailService').walletReceipt(Number(req.params.id), { kind: 'admin_credit', amount: amt, currency: 'KES',
+                direction: 'credit', description: reason || 'Credit from support' });
             return ok(res, { credited: amt }, `KES ${amt} credited to buyer's wallet`);
         } catch(e) { err(next, e, 'adminCreditBuyer'); }
     }

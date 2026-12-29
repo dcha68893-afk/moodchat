@@ -1,5 +1,6 @@
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
+const { hashPassword, comparePassword } = require('../utils/passwordUtils');
 
 class UserController {
   async getAllUsers(req, res, next) {
@@ -473,7 +474,7 @@ class UserController {
       if (user.validatePassword) {
         validCurrentPassword = await user.validatePassword(currentPassword);
       } else {
-        validCurrentPassword = await bcrypt.compare(currentPassword, user.password);
+        validCurrentPassword = await comparePassword(currentPassword, user.password);
       }
 
       if (!validCurrentPassword) {
@@ -485,7 +486,7 @@ class UserController {
       }
 
       // Hash new password
-      const hashedPassword = await bcrypt.hash(newPassword, 10);
+      const hashedPassword = await hashPassword(newPassword);
 
       // Update password - FIXED: Use User (singular)
       if (req.app.locals.dbConnected && req.app.locals.models && (req.app.locals.models.User || req.app.locals.models.Users)) {

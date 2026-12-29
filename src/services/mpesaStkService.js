@@ -253,6 +253,11 @@ async function creditUserWallet(tx, userId, amount, idx = 0) {
 
 async function settle(tx) {
   if (tx.status !== 'paid') return;
+  // One receipt per payment (dedupeKey), however often settlement is retried.
+  if (tx.payerUserId) require('./emailService').paymentReceipt(tx.payerUserId, {
+    amount: tx.paidAmount != null ? tx.paidAmount : tx.amount, currency: tx.currency || 'KES', description: tx.description,
+    mpesaReceipt: tx.mpesaReceipt, beneficiary: tx.beneficiaryName, paidAt: tx.paidAt, dedupeKey: `stk:${tx.id}`,
+  });
   if (!registry.has(tx.module)) ensureModulesLoaded();
   const mod = registry.get(tx.module);
   if (!mod || typeof mod.onPaid !== 'function') {

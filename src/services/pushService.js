@@ -252,7 +252,27 @@ function _warnNoTokens(userIds) {
 }
 
 let _warnedNoFirebase = false;
+// Browser / installed-website users are reached by web push, not Firebase. Direct messages and DUKA reminders send their
+// own web push; everything else (groups, status, friend requests, ...) goes through here.
+async function _webPush(userIds, notification, data, category) {
+  if (data.type === 'message' || data.type === 'duka_financing') return;
+  const db = _db(), web = require('./pushNotificationService');
+  const ids = [...new Set((userIds || []).map(Number).filter(Number.isInteger))];
+  if (!ids.length) return;
+  const users = await db.sequelize.query('SELECT id, settings FROM "Users" WHERE id IN (:ids)',
+    { replacements: { ids }, type: db.sequelize.QueryTypes.SELECT });
+  const tag = data.groupId ? 'group-' + data.groupId : String(data.type || 'necpra') + (data.statusId ? '-' + data.statusId : '');
+  await Promise.allSettled(users.filter(u => { const p = _prefs(u.settings); return p.enabled && p[category] !== false; })
+    .map(u => web.sendGeneric(u.id, {
+      title: String(notification.title || 'Necpra'), body: String(notification.body || ''), tag,
+      ...(notification.imageUrl ? { icon: notification.imageUrl } : {}),
+      url: data.url || '/chat.html', data,
+    }, db.sequelize)));
+}
+
 async function sendToUsers(userIds, notification, data = {}, options = {}) {
+  _webPush(userIds, notification, data, options.category || 'messages')
+    .catch(e => console.warn('[PushService] web push failed:', e.message));
   if (!isConfigured()) {
     if (!_warnedNoFirebase) {
       _warnedNoFirebase = true;

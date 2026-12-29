@@ -33,12 +33,14 @@ router.post('/subscribe', asyncHandler(async (req, res) => {
   }
 
   const sequelize = getSequelize();
+  // The table has been created two different ways; make sure the columns used below exist.
+  await sequelize.query('ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS "userAgent" VARCHAR(500), ADD COLUMN IF NOT EXISTS "lastUsedAt" TIMESTAMPTZ');
   await sequelize.query(
-    `INSERT INTO push_subscriptions ("userId", endpoint, p256dh, auth, "userAgent", "createdAt", "lastUsedAt")
-     VALUES (:userId, :endpoint, :p256dh, :auth, :userAgent, NOW(), NOW())
+    `INSERT INTO push_subscriptions ("userId", endpoint, p256dh, auth, "userAgent", "createdAt", "updatedAt", "lastUsedAt")
+     VALUES (:userId, :endpoint, :p256dh, :auth, :userAgent, NOW(), NOW(), NOW())
      ON CONFLICT (endpoint) DO UPDATE
-       SET "userId"=:userId, p256dh=:p256dh, auth=:auth, "lastUsedAt"=NOW()`,
-    { replacements: { userId, endpoint, p256dh, auth, userAgent: userAgent || null } }
+       SET "userId"=:userId, p256dh=:p256dh, auth=:auth, "updatedAt"=NOW(), "lastUsedAt"=NOW()`,
+    { replacements: { userId, endpoint, p256dh, auth, userAgent: userAgent ? String(userAgent).slice(0, 500) : null } }
   );
 
   res.status(201).json({ status: 'success', message: 'Push subscription saved' });

@@ -45,6 +45,10 @@ async function standing(id){
  return user=>{const periods=dues.filter(t=>t>=(joined.get(Number(user))||0)).length,required=plan?Math.round(Number(plan.amount||0)*periods*100)/100:0,mine=pays.filter(p=>Number(p.uid)===Number(user)),sum=a=>Math.round(a.reduce((n,p)=>n+Number(p.amount),0)*100)/100,since=plan?sum(mine.filter(p=>new Date(p.created_at)>=new Date(plan.created_at))):0;return {contributed:sum(mine),required,periods,arrears:Math.max(0,Math.round((required-since)*100)/100)};};
 }
 
+// Tell members (in the app, by push and by email) about governance steps that need or affect them. Never blocks the request.
+const notifyMembers=(circleRow,userIds,title,body,kind)=>{(async()=>{const W=require('../services/moneyReminderWorker');let ids=userIds;if(!ids){ids=(await q("SELECT user_id FROM money_circle_members WHERE circle_id=:id AND status='active'",{id:circleRow.id})).map(x=>x.user_id);}for(const u of [...new Set(ids.map(Number).filter(Boolean))])await W.notify(u,circleRow,title+': '+circleRow.name,body,kind);})().catch(e=>console.warn('[chama-management] notify failed',e.message));};
+const others=async(circleId,except)=>(await q("SELECT user_id FROM money_circle_members WHERE circle_id=:id AND status='active' AND user_id<>:except",{id:circleId,except})).map(x=>x.user_id);
+const kes=v=>'KSh '+Number(v||0).toLocaleString('en-KE');
 const userModel=()=>{const m=db();return m.User||m.Users||(m.sequelize&&m.sequelize.models&&(m.sequelize.models.Users||m.sequelize.models.User))||null;};
 async function names(ids){const out={name:k=>'Member #'+k,avatar:()=>null};try{const U=userModel(),list=[...new Set(ids.map(Number).filter(Boolean))];if(!U||!list.length)return out;const us=await U.findAll({where:{id:list},attributes:['id','username','firstName','lastName','avatar']});const nm=new Map(us.map(u=>[Number(u.id),[u.firstName,u.lastName].filter(Boolean).join(' ')||u.username||('Member #'+u.id)])),av=new Map(us.map(u=>[Number(u.id),u.avatar||null]));return{name:k=>nm.get(Number(k))||('Member #'+k),avatar:k=>av.get(Number(k))||null};}catch(e){console.error('[chama-management] names:',e.message);return out;}}
 router.get('/circles/:id/dashboard',wrap(async(req,res)=>{
@@ -91,15 +95,15 @@ router.post('/circles/:id/funds',wrap(async(req,res)=>{
 }));
 
 router.post('/circles/:id/requests',wrap(async(req,res)=>{
- const actor=uid(req),id=req.params.id;await circle(id,actor);
+ const actor=uid(req),id=req.params.id,cm=await circle(id,actor);
  const type=clean(req.body?.type,20),sum=type==='decision'?0:amount(req.body?.amount),description=clean(req.body?.description);
  if(!['expense','decision'].includes(type)||!description)throw err(400,'Select a decision or expense and describe its purpose.');
  const r=await q("INSERT INTO chama_governance_requests(circle_id,request_type,amount,description,requested_by,status,created_at,updated_at) VALUES(:id,:type,:sum,:description,:actor,'voting',NOW(),NOW()) RETURNING id,request_type AS type,amount,description,status,created_at AS \"createdAt\"",{id,type,sum,description,actor});
- await audit(id,actor,'request.created','request',r[0].id,{type,amount:sum});res.status(201).json({success:true,request:r[0]});
+ await audit(id,actor,'request.created','request',r[0].id,{type,amount:sum});notifyMembers(cm.c,await others(id,actor),type==='expense'?'Expense to vote on':'Decision to vote on',description+(sum?' ('+kes(sum)+')':'')+'. Open the Chama to vote.','vote');res.status(201).json({success:true,request:r[0]});
 }));
 
 router.post('/circles/:id/requests/:rid/vote',wrap(async(req,res)=>{
- const d=db(),actor=uid(req),id=req.params.id;await circle(id,actor);const vote=clean(req.body?.vote,10);
+ const d=db(),actor=uid(req),id=req.params.id,cm=await circle(id,actor);const vote=clean(req.body?.vote,10);
  if(!['approve','reject'].includes(vote))throw err(400,'Vote approve or reject.');
  const out=await d.sequelize.transaction(async t=>{
   const rows=await q("SELECT * FROM chama_governance_requests WHERE id=:rid AND circle_id=:id FOR UPDATE",{rid:req.params.rid,id},t),r=rows[0];
@@ -107,7 +111,7 @@ router.post('/circles/:id/requests/:rid/vote',wrap(async(req,res)=>{
   await w("INSERT INTO chama_governance_votes(circle_id,request_type,request_id,user_id,vote,created_at) VALUES(:id,'request',:rid,:actor,:vote,NOW()) ON CONFLICT(circle_id,request_type,request_id,user_id) DO UPDATE SET vote=EXCLUDED.vote,created_at=NOW()",{id,rid:r.id,actor,vote},t);
   const v=await tally('request',r.id,t),n=await d.MoneyCircleMember.count({where:{circleId:id,status:'active'},transaction:t}),limit=threshold(n),status=v.approve>=limit?'approved':v.reject>=limit?'rejected':'voting';
   if(status!=='voting')await w("UPDATE chama_governance_requests SET status=:status,decided_at=NOW(),updated_at=NOW() WHERE id=:rid",{status,rid:r.id},t);
-  await audit(id,actor,'request.vote','request',r.id,{vote,tally:v,status},t);return {status,tally:v,threshold:limit};
+  await audit(id,actor,'request.vote','request',r.id,{vote,tally:v,status},t);if(status!=='voting')t.afterCommit?.(()=>notifyMembers(cm.c,[r.requested_by],'Request '+status,'Your request for '+kes(r.amount)+' ('+r.description+') was '+status+' by the members.','vote'));return {status,tally:v,threshold:limit};
  });res.json({success:true,...out});
 }));
 
@@ -124,11 +128,11 @@ router.post('/circles/:id/requests/:rid/settle',wrap(async(req,res)=>{
 }));
 
 router.post('/circles/:id/loans',wrap(async(req,res)=>{
- const actor=uid(req),id=req.params.id;await circle(id,actor);
+ const actor=uid(req),id=req.params.id,cm=await circle(id,actor);
  const principal=amount(req.body?.principal),rate=0,months=Number(req.body?.termMonths),purpose=clean(req.body?.purpose);
  if(!purpose||!Number.isInteger(months)||months<3||months>60)throw err(400,'Provide a purpose and a term of 3–60 months.');
  const r=await q("INSERT INTO chama_loans(circle_id,borrower_id,principal,interest_rate,term_months,purpose,status,applied_at,created_at,updated_at) VALUES(:id,:actor,:principal,:rate,:months,:purpose,'voting',NOW(),NOW(),NOW()) RETURNING id,principal,interest_rate AS \"interestRate\",term_months AS \"termMonths\",purpose,status",{id,actor,principal,rate,months,purpose});
- await audit(id,actor,'loan.applied','loan',r[0].id,{principal,rate,months});res.status(201).json({success:true,loan:r[0]});
+ await audit(id,actor,'loan.applied','loan',r[0].id,{principal,rate,months});notifyMembers(cm.c,await others(id,actor),'Loan request to vote on','A member asked for a loan of '+kes(principal)+' over '+months+' months. Open the Chama to agree a rate and vote.','vote');res.status(201).json({success:true,loan:r[0]});
 }));
 
 router.post('/circles/:id/loans/:lid/rate',wrap(async(req,res)=>{
@@ -148,14 +152,14 @@ router.post('/circles/:id/loans/:lid/rate',wrap(async(req,res)=>{
 }));
 
 router.post('/circles/:id/loans/:lid/vote',wrap(async(req,res)=>{
- const d=db(),actor=uid(req),id=req.params.id;await circle(id,actor);const vote=clean(req.body?.vote,10);if(!['approve','reject'].includes(vote))throw err(400,'Vote approve or reject.');
+ const d=db(),actor=uid(req),id=req.params.id,cm=await circle(id,actor);const vote=clean(req.body?.vote,10);if(!['approve','reject'].includes(vote))throw err(400,'Vote approve or reject.');
  const out=await d.sequelize.transaction(async t=>{
   const rows=await q("SELECT * FROM chama_loans WHERE id=:lid AND circle_id=:id FOR UPDATE",{lid:req.params.lid,id},t),l=rows[0];
   if(!l)throw err(404,'Loan not found.');if(Number(l.borrower_id)===actor)throw err(403,'You cannot vote on your own loan.');if(l.status!=='voting')throw err(409,'Loan voting has closed.');if(!l.rate_agreed)throw err(409,'Members must agree the interest rate before voting on the loan.');
   await w("INSERT INTO chama_governance_votes(circle_id,request_type,request_id,user_id,vote,created_at) VALUES(:id,'loan',:lid,:actor,:vote,NOW()) ON CONFLICT(circle_id,request_type,request_id,user_id) DO UPDATE SET vote=EXCLUDED.vote,created_at=NOW()",{id,lid:l.id,actor,vote},t);
   const v=await tally('loan',l.id,t),n=await d.MoneyCircleMember.count({where:{circleId:id,status:'active'},transaction:t}),limit=threshold(n),status=v.approve>=limit?'approved':v.reject>=limit?'rejected':'voting';
   if(status!=='voting')await w("UPDATE chama_loans SET status=:status,decided_at=NOW(),updated_at=NOW() WHERE id=:lid",{status,lid:l.id},t);
-  await audit(id,actor,'loan.vote','loan',l.id,{vote,tally:v,status},t);return {status,tally:v,threshold:limit};
+  await audit(id,actor,'loan.vote','loan',l.id,{vote,tally:v,status},t);if(status!=='voting')t.afterCommit?.(()=>notifyMembers(cm.c,[l.borrower_id],'Loan '+status,'Your loan of '+kes(l.principal)+' was '+status+' by the members.','loan'));return {status,tally:v,threshold:limit};
  });res.json({success:true,...out});
 }));
 
@@ -168,6 +172,7 @@ router.post('/circles/:id/loans/:lid/disburse',wrap(async(req,res)=>{
   await w("UPDATE chama_loans SET status='active',disbursed_by=:actor,disbursement_reference=:reference,disbursed_at=NOW(),total_due=:total,balance_due=:total,updated_at=NOW() WHERE id=:lid",{actor,reference,total,lid:l.id},t);
   await w("INSERT INTO chama_ledger_entries(circle_id,entry_type,direction,amount,description,reference,created_by,status,metadata,created_at) VALUES(:id,'loan_disbursement','out',:sum,:description,:reference,:actor,'posted',CAST(:meta AS JSONB),NOW())",{id,sum:l.principal,description:'Loan to member '+l.borrower_id,reference,actor,meta:JSON.stringify({loanId:l.id,manualSettlement:true})},t);
   await audit(id,actor,'loan.disbursement.recorded','loan',l.id,{reference,totalDue:total,manual:true},t);
+  t.afterCommit?.(()=>notifyMembers(c.c,[l.borrower_id],'Loan payout recorded','A payout of '+kes(l.principal)+' (ref '+reference+') was recorded. Total to repay: '+kes(total)+'.','loan'));
  });res.json({success:true,message:'Loan disbursement recorded; NECPRA has not transferred the funds.'});
 }));
 
@@ -182,6 +187,7 @@ router.post('/circles/:id/loans/:lid/repayments',wrap(async(req,res)=>{
   await w("UPDATE chama_loans SET balance_due=:balance,status=:status,updated_at=NOW() WHERE id=:lid",{balance,status:balance<=0?'repaid':'active',lid:l.id},t);
   await w("INSERT INTO chama_ledger_entries(circle_id,entry_type,direction,amount,description,reference,created_by,status,metadata,created_at) VALUES(:id,'loan_repayment','in',:sum,'Loan repayment',:reference,:actor,'posted',CAST(:meta AS JSONB),NOW())",{id,sum,reference,actor,meta:JSON.stringify({loanId:l.id})},t);
   await audit(id,actor,'loan.repayment.recorded','loan',l.id,{sum,reference,balance},t);
+  t.afterCommit?.(()=>notifyMembers(c.c,[l.borrower_id],'Loan repayment recorded',kes(sum)+' (ref '+reference+') was recorded. Balance left: '+kes(balance)+'.','loan'));
  });res.json({success:true,message:'Repayment recorded against the Chama ledger.'});
 }));
 router.get('/circles/:id/loans',wrap(async(req,res)=>{const c=await circle(req.params.id,uid(req));const rows=await q("SELECT id,borrower_id AS \"borrowerId\",principal,interest_rate AS \"interestRate\",term_months AS \"termMonths\",total_due AS \"totalDue\",balance_due AS \"balanceDue\",purpose,status FROM chama_loans WHERE circle_id=:id ORDER BY created_at DESC LIMIT 100",{id:req.params.id});res.json({success:true,loans:rows.filter(l=>canSeeLoan(c.role,uid(req),l))});}));
@@ -204,7 +210,7 @@ router.post('/circles/:id/meetings',wrap(async(req,res)=>{
  const actor=uid(req),id=req.params.id,c=await circle(id,actor);allow(c,['owner','chairperson','secretary']);
  const title=clean(req.body?.title,120),notes=clean(req.body?.notes,5000),starts=req.body?.startsAt?new Date(req.body.startsAt):null;if(!title||!starts||Number.isNaN(starts.getTime()))throw err(400,'Enter a meeting title and valid date/time.');
  const r=await q("INSERT INTO chama_meetings(circle_id,title,notes,starts_at,created_by,status,created_at,updated_at) VALUES(:id,:title,:notes,:starts,:actor,'scheduled',NOW(),NOW()) RETURNING id,title,notes,starts_at AS \"startsAt\",status",{id,title,notes,starts,actor});
- await audit(id,actor,'meeting.created','meeting',r[0].id,{title});res.status(201).json({success:true,meeting:r[0]});
+ await audit(id,actor,'meeting.created','meeting',r[0].id,{title});notifyMembers(c.c,await others(id,actor),'Meeting scheduled',title+' on '+starts.toLocaleString('en-KE',{timeZone:'Africa/Nairobi',dateStyle:'medium',timeStyle:'short'})+' (EAT).','meeting');res.status(201).json({success:true,meeting:r[0]});
 }));
 router.post('/circles/:id/meetings/:mid/minutes',wrap(async(req,res)=>{
  const actor=uid(req),id=req.params.id,c=await circle(id,actor);allow(c,['owner','chairperson','secretary']);
@@ -220,7 +226,7 @@ router.post('/circles/:id/late-fines',wrap(async(req,res)=>{
  const fee=Number(plan?.details?.lateFee||0);if(!(fee>0))throw err(409,'Save a contribution policy with a late fee first.');
  const stand=await standing(id),members=await q("SELECT user_id FROM money_circle_members WHERE circle_id=:id AND status='active'",{id});let fined=0;
  for(const m of members){const s=stand(m.user_id);if(!(s.arrears>0))continue;
-  const r=await q("INSERT INTO chama_extended_records(circle_id,kind,title,amount,reference,status,details,created_by,created_at,updated_at) VALUES(:id,'fine','Fine: Late contribution',:fee,:ref,'unpaid',CAST(:details AS JSONB),:actor,NOW(),NOW()) ON CONFLICT DO NOTHING RETURNING id",{id,fee,ref:'late:'+plan.id+':'+s.periods+':'+m.user_id,details:JSON.stringify({memberId:Number(m.user_id),reason:'Late contribution'}),actor});if(r.length)fined++;}
+  const r=await q("INSERT INTO chama_extended_records(circle_id,kind,title,amount,reference,status,details,created_by,created_at,updated_at) VALUES(:id,'fine','Fine: Late contribution',:fee,:ref,'unpaid',CAST(:details AS JSONB),:actor,NOW(),NOW()) ON CONFLICT DO NOTHING RETURNING id",{id,fee,ref:'late:'+plan.id+':'+s.periods+':'+m.user_id,details:JSON.stringify({memberId:Number(m.user_id),reason:'Late contribution'}),actor});if(r.length){fined++;notifyMembers(c.c,[m.user_id],'Late contribution fine','A fine of '+kes(fee)+' was recorded because your contribution is late.','fine');}}
  await audit(id,actor,'fines.late.applied','fine',plan.id,{fined,fee});res.json({success:true,fined});
 }));
 router.get('/circles/:id/meetings',wrap(async(req,res)=>{await circle(req.params.id,uid(req));const meetings=await q("SELECT id,title,notes,starts_at AS \"startsAt\",status FROM chama_meetings WHERE circle_id=:id ORDER BY starts_at DESC LIMIT 100",{id:req.params.id});res.json({success:true,meetings});}));
@@ -290,7 +296,8 @@ router.post('/circles/:id/extended/:kind',wrap(async(req,res)=>{
   title=clean(b.title,160);const url=clean(b.url,1000);if(!title||!/^https?:\/\//i.test(url))throw err(400,'Enter a document title and a valid document URL.');details={url,documentType:clean(b.documentType||'other',40),description:clean(b.description,500)};status='available';
  }else if(kind==='reminder'){allow(c,OFFICERS);title=clean(b.title||b.message,160);if(!title||!due||Number.isNaN(new Date(due).getTime()))throw err(400,'Enter a reminder and due date/time.');details={message:clean(b.message||title,500),audience:clean(b.audience||'all-members',40),delivery:'in-app-queue'};status='scheduled';}
  const r=await q("INSERT INTO chama_extended_records(circle_id,kind,title,amount,reference,due_at,status,details,created_by,created_at,updated_at) VALUES(:id,:kind,:title,:sum,:reference,:due,:status,CAST(:details AS JSONB),:actor,NOW(),NOW()) RETURNING id,kind,title,amount,reference,due_at AS \"dueAt\",status,details,created_at AS \"createdAt\"",{id,kind,title:title||kind,sum,reference,due:due?new Date(due):null,status,details:JSON.stringify(details),actor});
- await audit(id,actor,'extended.'+kind+'.created',kind,r[0].id,{status,amount:sum,reference});res.status(201).json({success:true,record:r[0],message:kind==='payment-reconciliation'?'Receipt saved as pending verification. It has not been treated as paid.':kind==='reminder'?'Reminder saved. Delivery requires a configured notification worker.':'Chama record saved.'});
+ await audit(id,actor,'extended.'+kind+'.created',kind,r[0].id,{status,amount:sum,reference});
+ if(kind==='fine')notifyMembers(c.c,[details.memberId],'Fine recorded','A fine of '+kes(sum)+' was recorded: '+details.reason+'.','fine');res.status(201).json({success:true,record:r[0],message:kind==='payment-reconciliation'?'Receipt saved as pending verification. It has not been treated as paid.':kind==='reminder'?'Reminder saved. Delivery requires a configured notification worker.':'Chama record saved.'});
 }));
 router.post('/circles/:id/extended/:recordId/action',wrap(async(req,res)=>{
  const actor=uid(req),id=req.params.id,c=await circle(req.params.id,actor),rid=Number(req.params.recordId),action=clean(req.body?.action,32);

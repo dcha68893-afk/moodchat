@@ -6264,6 +6264,12 @@ setTimeout(() => {
   }
 }, 8000);
 
+// Email outbox: retries anything the provider could not take the first time.
+setTimeout(() => {
+  try { require('./services/emailService').startWorker(); }
+  catch (e) { console.error('⚠️ email worker failed to start (non-fatal):', e.message); }
+}, 7000);
+
 // Money Circle (chama) payment reminders: 08:00 / 13:00 / 18:00 Nairobi, unpaid members only.
 setTimeout(() => {
   try { require('./services/moneyReminderWorker').start(); }

@@ -5,6 +5,7 @@ const { ServerError, ValidationError, NotFoundError, ForbiddenError } = require(
 // Lazy-resolve the model so we get the Sequelize instance, not the factory function
 const getUser = () => db.User || db.models.Users || db.models.User;
 const bcrypt = require('bcryptjs');
+const { hashPassword, comparePassword } = require('../utils/passwordUtils');
 const path = require('path');
 const fs = require('fs');
 const cloudinaryService = require('../services/cloudinaryService');
@@ -191,7 +192,21 @@ class ProfileService {
         }
       }
 
+      // A new address is unproven: verify it again, cancel reset links sent to the old one, and tell the old one.
+      const oldEmail = String(user.email || '').toLowerCase();
+      if (updateFields.email !== undefined) updateFields.email = String(updateFields.email).trim().toLowerCase();
+      const emailChanged = updateFields.email !== undefined && updateFields.email !== oldEmail;
+      if (emailChanged) Object.assign(updateFields, { isVerified: false, resetToken: null, resetTokenExpiry: null });
+
       await user.update(updateFields);
+
+      if (emailChanged) {
+        const emailService = require('./emailService');
+        const verificationToken = require('jsonwebtoken').sign(
+          { userId: user.id, email: updateFields.email, type: 'email_verification' }, process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET, { expiresIn: '24h' });
+        emailService.emailChangedAlert(oldEmail, { newEmail: updateFields.email, userId: user.id });
+        emailService.verificationEmail(updateFields.email, { verificationToken, userId: user.id });
+      }
 
       const updatedUser = await getUser().findByPk(userId, {
         attributes: { exclude: ['password'] }
@@ -417,16 +432,16 @@ class ProfileService {
         throw new NotFoundError('User not found');
       }
 
-      const isPasswordValid = await bcrypt.compare(currentPassword, user.password);
+      const isPasswordValid = await comparePassword(currentPassword, user.password);
       if (!isPasswordValid) {
         throw new ValidationError('Current password is incorrect');
       }
 
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash(newPassword, salt);
+      const hashedPassword = await hashPassword(newPassword);
 
       user.password = hashedPassword;
       await user.save();
+      require('./emailService').passwordChangedAlert(user.email, { userId: user.id });
 
       return {
         message: 'Password changed successfully'

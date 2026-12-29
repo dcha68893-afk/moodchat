@@ -19,6 +19,8 @@ const { User, Settings, Friend, sequelize } = require('../models');
 function getSequelize() { return sequelize; }
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
+const emailService = require('../services/emailService');
+const { hashPassword, comparePassword } = require('../utils/passwordUtils');
 const multer = require('multer');
 const cloudinaryService = require('../services/cloudinaryService');
 // FIX (IDENTITY-CENTRALIZATION): this route (Settings -> Edit Profile) is
@@ -1060,7 +1062,7 @@ router.post(
                     });
                 }
 
-                const isPasswordValid = await bcrypt.compare(currentPassword, user.password);
+                const isPasswordValid = await comparePassword(currentPassword, user.password);
 
                 if (!isPasswordValid) {
                     return res.status(400).json({
@@ -1070,11 +1072,12 @@ router.post(
                 }
             }
 
-            const hashedPassword = await bcrypt.hash(newPassword, 12);
+            const hashedPassword = await hashPassword(newPassword);
             await user.update({
                 password: hashedPassword,
                 hasLocalPassword: true
             });
+            emailService.passwordChangedAlert(user.email, { userId: user.id });
 
             res.status(200).json({
                 status: 'success',
@@ -1432,6 +1435,7 @@ router.post('/2fa/verify', apiRateLimiter, asyncHandler(async (req, res) => {
         }
 
         await user.update({ mfaEnabled: true });
+        emailService.twoFactorChangedAlert(user.email, { enabled: true, userId: user.id });
         res.json({ status: 'success', message: '2FA enabled on your account' });
     } catch (e) { console.error('2FA verify error:', e); res.status(500).json({ status: 'error', message: 'Failed to verify 2FA' }); }
 }));
@@ -1447,13 +1451,14 @@ router.post('/2fa/disable', apiRateLimiter, asyncHandler(async (req, res) => {
         if (!user) return res.status(404).json({ status: 'error', message: 'User not found' });
         if (!user.mfaEnabled) return res.status(400).json({ status: 'error', message: '2FA is not enabled' });
 
-        if (!await bcrypt.compare(password, user.password))
+        if (!await comparePassword(password, user.password))
             return res.status(400).json({ status: 'error', message: 'Incorrect password' });
 
         if (!verifyTotp(token, user.mfaSecret))
             return res.status(400).json({ status: 'error', message: 'Invalid TOTP token' });
 
         await user.update({ mfaEnabled: false, mfaSecret: null, mfaBackupCodes: null });
+        emailService.twoFactorChangedAlert(user.email, { enabled: false, userId: user.id });
         res.json({ status: 'success', message: '2FA disabled' });
     } catch (e) { console.error('2FA disable error:', e); res.status(500).json({ status: 'error', message: 'Failed to disable 2FA' }); }
 }));

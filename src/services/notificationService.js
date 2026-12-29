@@ -30,6 +30,19 @@ class NotificationService {
           .catch(e => logger.warn('OS push for notification failed: ' + e.message));
       }
 
+      // Chama notices (reminders, payments, votes, meetings, group-buy steps) are also emailed.
+      const info = notification.data || {};
+      if (info.circleId && /^(money_circle_|ecosystem_)/.test(String(info.kind || ''))) {
+        // At most one email per chama, subject and day: overdue reminders repeat three times a day.
+        const day = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+        const subjectKey = /_due$/.test(info.kind) ? 'due' : `${notification.title}|${notification.body}`;
+        const hash = require('crypto').createHash('sha1').update(subjectKey).digest('hex').slice(0, 20);
+        require('./emailService').chamaNotice(userId, {
+          title: notification.title, body: notification.body,
+          dedupeKey: `chama:${userId}:${info.circleId}:${day}:${hash}`,
+        });
+      }
+
       return notification;
     } catch (error) {
       logger.error('Create notification error:', error);
@@ -285,14 +298,11 @@ class NotificationService {
 
   async sendEmailNotification(userId, notificationData) {
     try {
-      // This would integrate with an email service
-      // For now, log and return success
-      logger.info(`Would send email notification to user ${userId}:`, notificationData.subject);
-
-      return {
-        success: true,
-        messageId: `mock-email-${Date.now()}`,
-      };
+      const subject = notificationData.subject || notificationData.title || 'NECPRA notification';
+      const text = String(notificationData.body || notificationData.message || '')
+        .replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+      const r = await require('./emailService').sendToUser(userId, subject, subject, `<p>${text}</p>`, { category: 'general' });
+      return { success: !!r.queued, ...r };
     } catch (error) {
       logger.error('Send email notification error:', error);
       throw error;

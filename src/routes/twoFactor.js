@@ -41,6 +41,15 @@ function _hashCode(code) {
   return crypto.createHash('sha256').update(code.replace('-', '').toUpperCase()).digest('hex');
 }
 
+// Security alert for this older 2FA route (the Users-column routes send their own).
+async function alertTwoFactor(userId, enabled) {
+  try {
+    const db = require('../models/index');
+    const user = await (db.Users || db.User).findByPk(userId, { attributes: ['id', 'email'] });
+    if (user && user.email) await require('../services/emailService').twoFactorChangedAlert(user.email, { enabled, userId: user.id });
+  } catch (e) { console.warn('[2FA] alert email failed:', e.message); }
+}
+
 // ── GET /api/2fa/status ───────────────────────────────────────────────────────
 router.get('/status', asyncHandler(async (req, res) => {
   const userId    = req.user.id;
@@ -137,6 +146,7 @@ router.post('/verify', asyncHandler(async (req, res) => {
     { replacements: { userId } }
   );
 
+  alertTwoFactor(userId, true);
   res.json({ status: 'success', message: '2FA enabled successfully. Save your backup codes!' });
 }));
 
@@ -210,6 +220,7 @@ router.delete('/disable', asyncHandler(async (req, res) => {
     { replacements: { userId } }
   );
 
+  alertTwoFactor(req.user.id, false);
   res.json({ status: 'success', message: '2FA disabled' });
 }));
 

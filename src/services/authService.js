@@ -431,6 +431,7 @@ class AuthService {
         });
 
         console.log('✅ [AuthService] New user created via Google sign-in:', user.id);
+        require('./emailService').welcomeEmail(user.email, { name: user.firstName || user.username, userId: user.id });
       }
 
       // FIX (admin-features-not-recognized, Google sign-in path): same

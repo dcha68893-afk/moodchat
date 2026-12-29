@@ -205,9 +205,10 @@ async function requestDeletion(userId, { password, confirmation, req } = {}) {
       const emailService = require('./emailService');
       emailService.send(
         originalEmail,
-        'Your Necpa Account Has Been Deleted',
-        `<p>Your Necpa account and personal data have been deactivated and anonymised as requested.</p>
-         <p>Remaining data will be permanently purged within ${RETENTION_DAYS} days. If you did not request this, contact support immediately.</p>`
+        'Your NECPRA account has been deleted',
+        `<p>Your NECPRA account and personal data have been deactivated and anonymised as requested.</p>
+         <p>Remaining data will be permanently purged within ${RETENTION_DAYS} days. If you did not request this, contact support immediately.</p>`,
+        { category: 'security' }
       ).catch(e => console.warn('[AccountDeletion] Failed to send confirmation email:', e.message));
     } catch (_) {}
   }
@@ -273,6 +274,7 @@ async function purgeExpiredAccounts() {
       // migration 20260918090000-create-message-backups.js).
       try {
         await sequelize.query('DELETE FROM message_backups WHERE "userId" = :userId', { replacements: { userId } });
+        await sequelize.query("DO $$ BEGIN IF to_regclass('email_outbox') IS NOT NULL THEN DELETE FROM email_outbox WHERE user_id = " + Number(userId) + "; END IF; END $$");
       } catch (e) {
         console.warn(`[AccountPurge] Backup purge failed for user ${userId}:`, e.message);
       }

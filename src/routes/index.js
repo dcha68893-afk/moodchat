@@ -476,6 +476,9 @@ try {
   console.error('❌ Failed to register wallet B2C callbacks:', e.message);
 }
 
+// Brevo delivery reports: server-to-server, no JWT; authenticated by BREVO_WEBHOOK_SECRET.
+router.post('/email/webhook', require('../services/emailService').webhookHandler);
+
 const mountResults = scanAndMountRouters();
 
 // FIX: tools.js's own route definitions are already prefixed with

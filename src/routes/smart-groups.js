@@ -30,7 +30,10 @@ function auth(req, res, next) {
         if (!tok) return res.status(401).json({ success:false, message:'No token' });
         const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
         if (!secret) return res.status(500).json({ success:false,message:'Server misconfiguration: JWT secret not set',code:'MISCONFIGURED' });
-        req.user = jwt.verify(tok, secret); next();
+        req.user = jwt.verify(tok, secret);
+        // Password-reset, verification and 2FA tokens are signed with the same secret: they are not sign-ins.
+        if (req.user.type && req.user.type !== 'access') return res.status(401).json({ success:false,message:'Invalid token' });
+        next();
     } catch(e) { return res.status(401).json({ success:false,message:'Invalid token' }); }
 }
 

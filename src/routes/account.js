@@ -197,7 +197,7 @@ router.put('/password', asyncHandler(async (req, res) => {
     await writeAuditLog(userId, 'password_changed', {}, req);
 
     if (user.email) {
-        emailService.passwordChangedAlert(user.email)
+        emailService.passwordChangedAlert(user.email, { userId: user.id })
             .catch(e => console.warn('[Account] Failed to send password changed alert:', e.message));
     }
 

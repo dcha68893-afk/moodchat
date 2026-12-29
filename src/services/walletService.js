@@ -74,6 +74,16 @@ async function applyDelta(t, wallet, { delta, kind, reference, description, meta
     meta: JSON.stringify({ kind, status: 'completed', balance_before: before, ...metadata }),
   }, QueryTypes.RAW);
   wallet.balance = after;
+  // Email the receipt only once the money movement has really been committed.
+  if (t && typeof t.afterCommit === 'function') {
+    const owner = uid(wallet.user_id);
+    t.afterCommit(() => {
+      require('./emailService').walletReceipt(owner, {
+        kind, amount: Math.abs(delta), currency: wallet.currency || 'KES', direction: delta > 0 ? 'credit' : 'debit',
+        reference, description, balanceAfter: after, dedupeKey: `wtx:${id}`,
+      });
+    });
+  }
   return { balanceBefore: before, balanceAfter: after, ledgerId: id };
 }
 
@@ -255,6 +265,10 @@ async function completeWithdrawal({ originatorConversationId, conversationId, re
       { id: w.id, r: receipt || null, m: JSON.stringify({ result_desc: resultDesc || null, ...(mismatch ? { amount_mismatch: amount } : {}), was_reversed_before_success: !!w.reversed }) }, QueryTypes.RAW);
     await q(t, `UPDATE "wallet_transactions" SET "metadata" = "metadata" || CAST(:m AS jsonb), "updatedAt"=NOW() WHERE "wallet_id" = :wid AND "reference" = :ref`,
       { wid: w.wallet_id, ref: `WDR-${w.id}`, m: JSON.stringify({ status: 'completed', mpesa_receipt: receipt || null }) }, QueryTypes.RAW);
+    if (typeof t.afterCommit === 'function') t.afterCommit(() => {
+      require('./emailService').walletReceipt(w.user_id, { kind: 'withdrawal_completed', amount: Number(w.amount), currency: w.currency || 'KES',
+        direction: 'debit', reference: receipt || `WDR-${w.id}`, description: 'Sent to M-PESA', dedupeKey: `wdr-done:${w.id}` });
+    });
     return { found: true, completed: true, userId: w.user_id };
   });
 }

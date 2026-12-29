@@ -203,23 +203,16 @@ router.post('/register', asyncHandler(async (req, res) => {
         passwordHistoryService.recordPasswordHash(newUser.id, hashedPassword)
             .catch(e => console.warn('[Auth] Failed to record initial password history:', e.message));
 
-        // P1 FIX (Forensic Audit): send an email verification link.
-        // Reuses the existing resetToken/resetTokenExpiry columns with a
-        // distinct JWT `type` claim, avoiding a new migration. isVerified
-        // stays false until /auth/verify-email is hit; login is NOT blocked
-        // (warn-but-allow), to avoid locking out users if SMTP is down.
+        // Send an email verification link. The link is a signed, 24-hour token, so nothing has to be stored
+        // (sharing the password-reset column used to make each link cancel the other). isVerified stays false
+        // until /auth/verify-email is hit; login is NOT blocked, so an email outage never locks anyone out.
         try {
             const verificationToken = jwt.sign(
                 { userId: newUser.id, email: newUser.email, type: 'email_verification' },
                 JWT_SECRET,
                 { expiresIn: '24h' }
             );
-            await newUser.update({
-                resetToken: verificationToken,
-                resetTokenExpiry: new Date(Date.now() + 24 * 60 * 60 * 1000)
-            });
-            _slog(`📧 [VERIFY TOKEN] Generated for ${newUser.email} (value withheld from logs — see fix comment above this block)`);
-            emailService.verificationEmail(newUser.email, { verificationToken })
+            emailService.verificationEmail(newUser.email, { verificationToken, userId: newUser.id })
                 .catch(e => console.warn('[Auth] Failed to send verification email:', e.message));
         } catch (verifyErr) {
             console.warn('[Auth] Failed to generate verification token:', verifyErr.message);
@@ -355,7 +348,8 @@ router.post('/login', asyncHandler(async (req, res) => {
                 emailService.loginAttemptsAlert(user.email, {
                     identifier,
                     ip: clientIp,
-                    attempts: newCount
+                    attempts: newCount,
+                    userId: user.id
                 }).catch(e => console.warn('[Auth] Failed to send login attempts alert:', e.message));
             }
 
@@ -394,6 +388,7 @@ router.post('/login', asyncHandler(async (req, res) => {
             tokenService.hasKnownDevice(user.id, userAgent).then(known => {
                 if (!known) {
                     emailService.newDeviceLoginAlert(user.email, {
+                        userId: user.id,
                         device: userAgent,
                         ip: clientIp,
                         time: new Date().toISOString()
@@ -531,6 +526,7 @@ router.post('/google', asyncHandler(async (req, res) => {
                 const known = await tokenService.hasKnownDevice(result.user.id, userAgent);
                 if (!known) {
                     emailService.newDeviceLoginAlert(result.user.email, {
+                        userId: result.user.id,
                         device: userAgent,
                         ip: clientIp,
                         time: new Date().toISOString()
@@ -624,7 +620,7 @@ router.get('/me', authenticateToken, asyncHandler(async (req, res) => {
         _slog('[AUTH] /me called for user:', userId);
         
         const user = await _getUsers().findByPk(userId, {
-            attributes: ['id', 'username', 'email', 'avatar', 'firstName', 'lastName', 'bio', 'role', 'status', 'lastSeen', 'mfaEnabled']
+            attributes: ['id', 'username', 'email', 'avatar', 'firstName', 'lastName', 'bio', 'role', 'status', 'lastSeen', 'mfaEnabled', 'isVerified', 'settings']
         });
         
         if (!user) {
@@ -654,7 +650,9 @@ router.get('/me', authenticateToken, asyncHandler(async (req, res) => {
             role: user.role || 'user',
             status: user.status || 'offline',
             lastActive: user.lastSeen,
-            mfaEnabled: !!user.mfaEnabled
+            mfaEnabled: !!user.mfaEnabled,
+            isVerified: !!user.isVerified,
+            emailUpdates: !(user.settings && user.settings.notifications && user.settings.notifications.emailUpdates === false)
         };
 
         res.json({
@@ -895,7 +893,11 @@ router.post('/forgot-password', asyncHandler(async (req, res) => {
             });
         }
 
-        const crypto = require('crypto');
+        // A second request within a minute keeps the link that was just sent (and saves the email allowance).
+        if (user.resetToken && user.resetTokenExpiry && new Date(user.resetTokenExpiry).getTime() - Date.now() > 59 * 60 * 1000) {
+            return res.status(200).json({ success: true, message: 'If an account exists with this email, a password reset link has been sent' });
+        }
+
         const jwt = require('jsonwebtoken');
         const JWT_SECRET_KEY = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET; // P1 FIX: canonical order
 
@@ -916,7 +918,7 @@ router.post('/forgot-password', asyncHandler(async (req, res) => {
         // P1 FIX (Forensic Audit): actually send the password reset email.
         // Falls back to console logging if SMTP is not configured (dev mode).
         _slog(`📧 [RESET TOKEN] Generated for ${email} (value withheld from logs — see fix comment above this block)`);
-        emailService.passwordResetEmail(user.email, { resetToken })
+        emailService.passwordResetEmail(user.email, { resetToken, userId: user.id })
             .catch(e => console.warn('[Auth] Failed to send password reset email:', e.message));
 
         return res.status(200).json({
@@ -956,24 +958,16 @@ router.get('/verify-email', asyncHandler(async (req, res) => {
             return res.status(400).json({ success: false, message: 'Invalid verification token type' });
         }
 
-        const { Op } = require('sequelize');
-        const user = await _getUsers().findOne({
-            where: {
-                id: decoded.userId,
-                resetToken: resetToken,
-                resetTokenExpiry: { [Op.gt]: new Date() }
-            }
-        });
-
-        if (!user) {
+        const user = await _getUsers().findByPk(decoded.userId);
+        // The address in the link must still be the address on the account.
+        if (!user || user.isActive === false || String(user.email).toLowerCase() !== String(decoded.email).toLowerCase()) {
             return res.status(400).json({ success: false, message: 'Invalid or expired verification token' });
         }
 
-        await user.update({
-            isVerified: true,
-            resetToken: null,
-            resetTokenExpiry: null
-        });
+        if (!user.isVerified) {
+            await user.update({ isVerified: true });
+            emailService.welcomeEmail(user.email, { name: user.firstName || user.username, userId: user.id });
+        }
 
         _slog('✅ Email verified for user:', user.id);
 
@@ -989,6 +983,7 @@ router.get('/verify-email', asyncHandler(async (req, res) => {
 
 // POST /resend-verification  { email }
 // P1 FIX (Forensic Audit): allow resending the verification email
+const resendTimes = new Map();
 router.post('/resend-verification', asyncHandler(async (req, res) => {
     const { email } = req.body;
 
@@ -1012,14 +1007,14 @@ router.post('/resend-verification', asyncHandler(async (req, res) => {
             JWT_SECRET,
             { expiresIn: '24h' }
         );
-        await user.update({
-            resetToken: verificationToken,
-            resetTokenExpiry: new Date(Date.now() + 24 * 60 * 60 * 1000)
-        });
-
-        _slog(`📧 [VERIFY TOKEN] Generated for ${email} (value withheld from logs — see fix comment above this block)`);
-        emailService.verificationEmail(user.email, { verificationToken })
+        // One verification email per account every 2 minutes.
+        const last = resendTimes.get(user.id) || 0;
+        if (Date.now() - last >= 120000) {
+            if (resendTimes.size > 5000) resendTimes.clear();
+            resendTimes.set(user.id, Date.now());
+            emailService.verificationEmail(user.email, { verificationToken, userId: user.id })
             .catch(e => console.warn('[Auth] Failed to send verification email:', e.message));
+        }
 
         return res.status(200).json({
             success: true,
@@ -1092,7 +1087,10 @@ router.post('/reset-password', asyncHandler(async (req, res) => {
         await user.update({
             password: hashedPassword,
             resetToken: null,
-            resetTokenExpiry: null
+            resetTokenExpiry: null,
+            // The link arrived in their mailbox, and they now have a password of their own (Google accounts had none).
+            isVerified: true,
+            hasLocalPassword: true
         });
         await passwordHistoryService.recordPasswordHash(user.id, hashedPassword);
         // A reset is often a response to a stolen session: end every existing one.
@@ -1103,7 +1101,7 @@ router.post('/reset-password', asyncHandler(async (req, res) => {
         // P2 FIX (Forensic Audit): notify the user their password changed,
         // so they can react quickly if it wasn't them.
         if (user.email) {
-            emailService.passwordChangedAlert(user.email)
+            emailService.passwordChangedAlert(user.email, { userId: user.id })
                 .catch(e => console.warn('[Auth] Failed to send password changed alert:', e.message));
         }
 
@@ -1237,6 +1235,7 @@ router.post('/2fa/verify', authenticateToken, asyncHandler(async (req, res) => {
         }
 
         await user.update({ mfaEnabled: true });
+        emailService.twoFactorChangedAlert(user.email, { enabled: true, userId: user.id });
 
         return res.json({ success: true, message: '2FA has been enabled for your account' });
     } catch (e) {
@@ -1262,6 +1261,7 @@ router.post('/2fa/disable', authenticateToken, asyncHandler(async (req, res) => 
         }
 
         await user.update({ mfaEnabled: false, mfaSecret: null });
+        emailService.twoFactorChangedAlert(user.email, { enabled: false, userId: user.id });
 
         return res.json({ success: true, message: '2FA has been disabled for your account' });
     } catch (e) {

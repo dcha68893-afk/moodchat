@@ -381,7 +381,8 @@ router.post('/circles/:id/offline-contributions',wrap(async(req,res)=>{
  if(recent>=30)return res.status(429).json({success:false,message:'Too many entries in a minute. Wait a moment and try again.'});
  const contribution=await d.MoneyContribution.create({circleId:circle.id,contributorId,amount,method:item?'in_kind':'cash',status:'paid',note:note||null,
   metadata:{offline:true,recordedBy:userId,recordedAt:new Date().toISOString(),item:item||null,guestName}});
- if(amount>0){await d.MoneyCircle.increment('collectedAmount',{by:amount,where:{id:circle.id}});eco.announcePaid(d,circle.id,contributorId,amount);}
+ if(amount>0){await d.MoneyCircle.increment('collectedAmount',{by:amount,where:{id:circle.id}});eco.announcePaid(d,circle.id,contributorId,amount);
+  if(contributorId)require('../services/emailService').chamaNotice(contributorId,{title:'Contribution recorded: '+circle.name,body:'KSh '+Number(amount).toLocaleString('en-KE')+' was recorded as your contribution on '+new Date().toLocaleDateString('en-KE',{timeZone:'Africa/Nairobi'})+'. Reference: '+contribution.id+'.',dedupeKey:'contribution:'+contribution.id});}
  return ok(res,{contribution},201);
 }));
 

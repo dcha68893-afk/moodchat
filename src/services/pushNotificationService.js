@@ -64,8 +64,8 @@ function _buildPayload(type, data) {
     'message:new': {
       title:   data.senderName || 'New Message',
       body:    _truncate(data.content || 'Sent a message', 100),
-      icon:    data.senderAvatar || '/icons/icon-192.png',
-      badge:   '/icons/badge-72.png',
+      icon:    data.senderAvatar || '/icons/necpra-192.png',
+      badge:   '/icons/necpra-192.png',
       tag:     `chat-${data.chatId}`,   // groups notifications per chat
       renotify: true,
       data: {
@@ -82,8 +82,8 @@ function _buildPayload(type, data) {
     'mention': {
       title:   `${data.senderName} mentioned you`,
       body:    _truncate(data.content || '', 100),
-      icon:    data.senderAvatar || '/icons/icon-192.png',
-      badge:   '/icons/badge-72.png',
+      icon:    data.senderAvatar || '/icons/necpra-192.png',
+      badge:   '/icons/necpra-192.png',
       tag:     `mention-${data.chatId}-${data.messageId}`,
       data:    { type: 'mention', chatId: data.chatId, messageId: data.messageId, url: `/chat.html?chatId=${data.chatId}` },
       requireInteraction: true, // stays until dismissed
@@ -91,16 +91,16 @@ function _buildPayload(type, data) {
     'duka:financing': {
       title:   data.title || 'NECPRA DUKA SMART',
       body:    _truncate(data.message || '', 140),
-      icon:    '/icons/icon-192.png',
-      badge:   '/icons/badge-72.png',
+      icon:    '/icons/necpra-192.png',
+      badge:   '/icons/necpra-192.png',
       tag:     `duka-fin-${data.kind || 'reminder'}`,
       data:    { type: 'duka:financing', kind: data.kind, url: '/duka.html' },
     },
     'reminder': {
       title:   'Reminder',
       body:    _truncate(data.text || '', 140),
-      icon:    '/icons/icon-192.png',
-      badge:   '/icons/badge-72.png',
+      icon:    '/icons/necpra-192.png',
+      badge:   '/icons/necpra-192.png',
       tag:     `reminder-${data.reminderId}`,
       requireInteraction: true,
       data:    { type: 'reminder', reminderId: data.reminderId, url: '/chat.html' },
@@ -108,8 +108,8 @@ function _buildPayload(type, data) {
     'friend:request': {
       title:   `${data.fromName || 'Someone'} sent you a friend request`,
       body:    data.message || 'Wants to connect with you on Kynecta',
-      icon:    data.fromAvatar || '/icons/icon-192.png',
-      badge:   '/icons/badge-72.png',
+      icon:    data.fromAvatar || '/icons/necpra-192.png',
+      badge:   '/icons/necpra-192.png',
       tag:     `friend-${data.requestId}`,
       data:    { type: 'friend:request', requestId: data.requestId, url: '/chat.html?tab=friends' },
     },
@@ -118,8 +118,8 @@ function _buildPayload(type, data) {
   return payloads[type] || {
     title: 'Kynecta',
     body:  data.message || 'You have a new notification',
-    icon:  '/icons/icon-192.png',
-    badge: '/icons/badge-72.png',
+    icon:  '/icons/necpra-192.png',
+    badge: '/icons/necpra-192.png',
     data:  { type, url: '/chat.html' },
   };
 }
@@ -130,9 +130,13 @@ function _truncate(str, max) {
 }
 
 // ── Core send function ────────────────────────────────────────────────────────
+// initVapid() had no caller, so every web push went out unsigned and the browser's push service rejected it.
+let _vapidReady = false;
+
 async function sendToSubscription(subscription, payload) {
   if (!webpush) return false;
   try {
+    if (!_vapidReady) _vapidReady = initVapid();
     await webpush.sendNotification(subscription, JSON.stringify(payload));
     return true;
   } catch (err) {
@@ -222,9 +226,30 @@ async function sendToUser(userId, type, data, sequelize) {
   // Clean up expired subscriptions
   if (expired.length > 0) {
     await sequelize.query(
-      `DELETE FROM push_subscriptions WHERE id = ANY(:ids)`,
+      `DELETE FROM push_subscriptions WHERE id IN (:ids)`,
       { replacements: { ids: expired } }
     ).catch(() => {});
+  }
+  return delivered;
+}
+
+// ── Everything that is not a direct message (groups, status, friend requests…) ──
+async function sendGeneric(userId, payload, sequelize) {
+  if (!webpush || !sequelize) return 0;
+  const subs = await sequelize.query(
+    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE "userId"=:userId`,
+    { replacements: { userId }, type: sequelize.QueryTypes.SELECT }
+  );
+  const expired = [];
+  let delivered = 0;
+  await Promise.allSettled((subs || []).map(async (sub) => {
+    const result = await sendToSubscription(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload);
+    if (result === true) delivered++;
+    if (result === 'expired') expired.push(sub.id);
+  }));
+  if (expired.length) {
+    await sequelize.query(`DELETE FROM push_subscriptions WHERE id IN (:ids)`, { replacements: { ids: expired } }).catch(() => {});
   }
   return delivered;
 }
@@ -249,6 +274,7 @@ module.exports = {
   initVapid,
   getPublicKey,
   sendToUser,
+  sendGeneric,
   sendToSubscription,
   notifyNewMessage,
   notifyMention,
