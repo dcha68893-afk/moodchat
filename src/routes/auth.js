@@ -123,7 +123,7 @@ router.post('/register', asyncHandler(async (req, res) => {
     if (pwnedCheck.pwned) {
         return res.status(400).json({
             success: false,
-            message: 'This password has appeared in a data breach. Please choose a different password.',
+            message: 'This password was leaked in a data breach on another website, so it is not safe. Please use a different password.',
             errorCode: 'PASSWORD_PWNED'
         });
     }
