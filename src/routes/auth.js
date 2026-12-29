@@ -232,6 +232,7 @@ router.post('/register', asyncHandler(async (req, res) => {
                 email:    newUser.email,
                 avatar:   newUser.avatar || null,
                 role:     newUser.role   || 'user',
+                createdAt: newUser.createdAt,
                 isVerified: newUser.isVerified || false,
                 // ROOT-CAUSE FIX (incomplete-profile-after-auth): this response
                 // — and /login and /google below — used to return only
@@ -459,6 +460,7 @@ router.post('/login', asyncHandler(async (req, res) => {
                 email:    user.email,
                 avatar:   user.avatar || null,
                 role:     user.role   || 'user',
+                createdAt: user.createdAt,
                 // ROOT-CAUSE FIX (incomplete-profile-after-auth): see the
                 // matching comment on /register above — same missing-fields
                 // gap, same fix, so a manual login's cached user object is
@@ -550,6 +552,7 @@ router.post('/google', asyncHandler(async (req, res) => {
             email:    result.user.email,
             avatar:   result.user.avatar || null,
             role:     result.user.role || 'user',
+            createdAt: result.user.createdAt,
             // ROOT-CAUSE FIX (google-login-shows-"User"-everywhere): this is
             // the actual bug reported as "Google login shows 'user' and
             // incomplete details". authService.loginWithGoogle() already
@@ -648,6 +651,7 @@ router.get('/me', authenticateToken, asyncHandler(async (req, res) => {
             lastName: user.lastName,
             bio: user.bio,
             role: user.role || 'user',
+            createdAt: user.createdAt,
             status: user.status || 'offline',
             lastActive: user.lastSeen,
             mfaEnabled: !!user.mfaEnabled,
@@ -798,7 +802,8 @@ router.post('/refresh', asyncHandler(async (req, res) => {
             id: user.id,
             username: user.username,
             email: user.email,
-            role: user.role
+            role: user.role,
+            createdAt: user.createdAt,
         }
     });
 }));
@@ -1343,6 +1348,7 @@ router.post('/2fa/challenge', asyncHandler(async (req, res) => {
                 email:    user.email,
                 avatar:   user.avatar || null,
                 role:     user.role   || 'user',
+                createdAt: user.createdAt,
                 // E2E-WRAP-SECRET FIX: same gap as /login and /register —
                 // without this, MFA-enabled accounts would fall through to
                 // finalizeLoginSuccess()'s password fallback instead of the
