@@ -173,7 +173,7 @@ router.get('/whatsapp', asyncHandler(async (req, res) => {
    Admins get a notification, review it, and act: warn, suspend, remove,
    dismiss, or reply (bugs/errors). The reporter is told the outcome.
    ===================================================================== */
-const PR_CATEGORIES = ['scam','harassment','bias','hate_speech','spam','inappropriate_content','fake_account','payment_issue','bug','error','other'];
+const PR_CATEGORIES = ['scam','harassment','bias','hate_speech','spam','inappropriate_content','child_safety_csae','fake_account','payment_issue','bug','error','other'];
 let _prPromise = null;
 let _prCols = null;
 // Columns are read from pg_attribute via to_regclass('problem_reports'): that resolves the table exactly the way the INSERT does (search_path). The old
@@ -306,9 +306,12 @@ router.post('/problem-reports', asyncHandler(async (req, res) => {
   const subject    = String(req.body?.subject || '').slice(0, 200);
   let targetUserId = Number(req.body?.targetUserId) || null;
   const targetRef    = req.body?.targetRef ? String(req.body.targetRef).slice(0, 120) : null;
-  const attachments = (Array.isArray(req.body?.attachments) ? req.body.attachments : []).slice(0, 5).map(f => cleanEvidenceFile(req, f)).filter(Boolean);
+  // Child-safety reports must never cause suspected CSAM to be uploaded or redistributed through the report form.
+  const isChildSafetyReport = category === 'child_safety_csae';
+  const attachments = isChildSafetyReport ? [] : (Array.isArray(req.body?.attachments) ? req.body.attachments : []).slice(0, 5).map(f => cleanEvidenceFile(req, f)).filter(Boolean);
   const dbEv = await ensureProblemReports();
   const messageRef = req.body?.messageRef ? await buildMessageRef(req, dbEv, reporterId, req.body.messageRef) : null;
+  if (isChildSafetyReport && messageRef) messageRef.media = []; // retain message/account reference without copying media URLs into the report.
   // Reporting a message tags whoever sent it, unless the reporter picked someone else.
   if (messageRef && messageRef.verified && !targetUserId && messageRef.senderId && messageRef.senderId !== reporterId) targetUserId = messageRef.senderId;
   // Tagged user must be a real account, and nobody can report themselves.
@@ -348,8 +351,8 @@ router.post('/problem-reports', asyncHandler(async (req, res) => {
   }
   const admins = await getAdminUsers();
   if (!admins.length) console.warn(`[Admin] problem report #${reportId} saved but NO admin account could be resolved - set ADMIN_EMAIL / ADMIN_USERNAME / ADMIN_USER_IDS or give an account role=admin`);
-  await Promise.allSettled(admins.map(a => prNotify(a.id, 'system', 'New problem report',
-    `${category.replace(/_/g,' ')} reported in ${moduleName}.`, { reportId, category, module: moduleName, kind: 'problem_report' })));
+  await Promise.allSettled(admins.map(a => prNotify(a.id, 'system', isChildSafetyReport ? 'URGENT: Child safety report' : 'New problem report',
+    isChildSafetyReport ? `A child-safety concern was reported in ${moduleName}. Review it promptly in the admin report inbox.` : `${category.replace(/_/g,' ')} reported in ${moduleName}.`, { reportId, category, module: moduleName, kind: 'problem_report', priority: isChildSafetyReport ? 'urgent' : 'normal' })));
   return res.status(201).json({ success:true, data:{ id: reportId } });
   } catch (error) {
     console.error('[Admin] problem report submission failed', {
@@ -382,7 +385,7 @@ router.get('/problem-reports', asyncHandler(async (req, res) => {
     if (['pending','reviewed','actioned','dismissed'].includes(String(req.query.status))) { where.push('r.status=:status'); replacements.status = String(req.query.status); }
     if (PR_CATEGORIES.includes(String(req.query.category))) { where.push('r.category=:category'); replacements.category = String(req.query.category); }
     const [rows] = await db.query(
-      `SELECT r.* FROM problem_reports r ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY r."createdAt" DESC LIMIT :limit`, { replacements });
+      `SELECT r.* FROM problem_reports r ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE WHEN r.category='child_safety_csae' AND r.status='pending' THEN 0 WHEN r.category='child_safety_csae' THEN 1 ELSE 2 END, r."createdAt" DESC LIMIT :limit`, { replacements });
     // Names are looked up separately: the old LEFT JOIN on "Users" failed outright if problem_reports."reporterId"/"targetUserId"
     // had a different type than "Users".id, which made every status tab return 500.
     const ids = [...new Set(rows.flatMap(r => [Number(r.reporterId), Number(r.targetUserId)]).filter(n => Number.isInteger(n) && n > 0))];
