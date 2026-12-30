@@ -116,7 +116,11 @@ router.put('/:id/visibility', auth, async (req, res) => {
     if (!adm) return res.status(403).json({ success: false, message: 'Only group admins can change this' });
     const g = await Chat.findOne({ where: { id, type: 'group' } });
     if (!g) return res.status(404).json({ success: false, message: 'Group not found' });
-    g.metadata = { ...(g.metadata || {}), discoverability: v };
+    const la = Number(req.body.lat), ln = Number(req.body.lng);
+    const meta = { ...(g.metadata || {}), discoverability: v };
+    // Rounded to about 1 km, so nobody's exact position is stored.
+    if (v === 'public' && req.body.lat != null && Number.isFinite(la) && Number.isFinite(ln)) meta.location = { lat: Math.round(la * 100) / 100, lng: Math.round(ln * 100) / 100 };
+    g.metadata = meta;
     g.changed('metadata', true);
     await g.save();
     res.json({ success: true, data: { id, visibility: v } });
