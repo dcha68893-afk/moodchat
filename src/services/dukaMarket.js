@@ -27,7 +27,8 @@ function mount({ router, run, tx, wrap, audit, ownedShop, HttpError, v: { str, m
   router.get('/market/shops', wrap(async (req, res) => {
     const q = `%${String(req.query.search || '').slice(0, 80).replace(/[\\%_]/g, '\\$&')}%`;
     const rows = await run(
-      `SELECT s.id, s.name, s.location, EXISTS(SELECT 1 FROM duka_members m WHERE m.shop_id = s.id AND m.user_id = :u) AS joined
+      `SELECT s.id, s.name, s.location, (s.owner_id = :u) AS mine,
+              (SELECT COUNT(*)::int FROM duka_products p WHERE p.shop_id = s.id AND p.is_active) AS "productCount", EXISTS(SELECT 1 FROM duka_members m WHERE m.shop_id = s.id AND m.user_id = :u) AS joined
          FROM duka_shops s WHERE s.status = 'active'
           AND (s.name ILIKE :q OR s.location ILIKE :q) ORDER BY joined DESC, lower(s.name) LIMIT 50`, { u: req.user.id, q });
     ok(res, { shops: rows });
@@ -49,7 +50,7 @@ function mount({ router, run, tx, wrap, audit, ownedShop, HttpError, v: { str, m
     const rows = await run(
       `SELECT id, name, unit, selling_price, discount_percent, stock_qty FROM duka_products WHERE shop_id = :id AND is_active ORDER BY lower(name) LIMIT 500`, { id: s.id });
     ok(res, {
-      shop: { id: s.id, name: s.name, location: s.location, payTo: s.pochi_phone },
+      shop: { id: s.id, name: s.name, location: s.location, payTo: s.pochi_phone, mine: s.owner_id === req.user.id },
       products: rows.map((p) => ({ id: p.id, name: p.name, unit: p.unit, price: Number(p.selling_price), discountPercent: Number(p.discount_percent), available: Number(p.stock_qty) }))
     });
   }));
@@ -68,6 +69,7 @@ function mount({ router, run, tx, wrap, audit, ownedShop, HttpError, v: { str, m
     const collectorPhone = phoneKE(b.collectorPhone, 'Collector phone');
     const order = await tx(async (t) => {
       const s = await memberShop(req, t);
+      if (s.owner_id === req.user.id) throw new HttpError(409, 'You cannot order from your own shop', 'OWN_SHOP');
       if (!s.pochi_phone) throw new HttpError(409, 'This shop has not added its Pochi number yet, so you cannot order', 'NO_POCHI');
       const prods = await run(`SELECT * FROM duka_products WHERE shop_id = :s AND is_active AND id IN (:ids)`, { s: s.id, ids: [...wanted.keys()] }, t);
       if (prods.length !== wanted.size) throw bad('A product is no longer sold');
