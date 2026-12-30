@@ -166,6 +166,7 @@ const ROUTE_MAPPING = {
   'airtime.js': '/airtime',
   // NECPRA DUKA SMART (replaces the user-facing Marketplace). Auth is applied inside duka.js AND by this router.
   'duka.js': '/duka',
+  'group-categories.js': '/group-categories',
   // NECPRA Universal Voice: config + metadata-only audit (JWT required).
   'voice.js': '/voice',
   // NECPRA Intelligence Engine: ask / risk scoring (JWT required, per-user quota).

@@ -1020,6 +1020,8 @@ function buildRouter(opts = {}) {
   require('../services/dukaChama').mount(mountCtx);
   // Admin console lists (admins = DUKA_ADMIN_IDS in .env). Marketplace admin is not part of this.
   require('../services/dukaAdmin').mount(mountCtx);
+  // Customers find and join a shop, order, pay the owner's Pochi la Biashara and name a collector.
+  require('../services/dukaMarket').mount(mountCtx);
 
   // eslint-disable-next-line no-unused-vars
   router.use((err, req, res, next) => {

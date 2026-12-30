@@ -747,7 +747,7 @@ function roomPayload(room){
     id:room.id,code:room.code,gameType:room.gameType,level:room.level,seed:room.seed,
     hostId:room.hostId,guestId:room.guestId,targetUserId:room.targetUserId,
     status:room.status,hostScore:room.hostScore,guestScore:room.guestScore,
-    winnerId:room.winnerId,state:room.state,rewardCoins:Number(room.state?.rewardCoins||0),rewardedUserId:room.state?.rewardedUserId||null,rewardedUserIds:room.state?.rewardedUserIds||[],expiresAt:room.expiresAt,maxPlayers:MULTI_GAMES.has(room.gameType)?ROOM_MAX_PLAYERS:2,players:roomPlayers(room).map(p=>({userId:p.userId,role:p.role,score:p.score??null,timeMs:p.timeMs??null,answered:p.answered||0,correct:p.correct||0,progress:p.progress||0,currentLevel:p.currentLevel||room.level,completed:!!p.completed,joinedAt:p.joinedAt||null,snapshot:p.snapshot||null}))
+    winnerId:room.winnerId,state:room.state,rewardCoins:Number(room.state?.rewardCoins||0),rewardedUserId:room.state?.rewardedUserId||null,rewardedUserIds:room.state?.rewardedUserIds||[],expiresAt:room.expiresAt,maxPlayers:MULTI_GAMES.has(room.gameType)?ROOM_MAX_PLAYERS:2,players:roomPlayers(room).map(p=>({userId:p.userId,role:p.role,name:p.name||'Player',school:p.school||'',score:p.score??null,timeMs:p.timeMs??null,answered:p.answered||0,correct:p.correct||0,progress:p.progress||0,currentLevel:p.currentLevel||room.level,completed:!!p.completed,joinedAt:p.joinedAt||null,snapshot:p.snapshot||null}))
   };
 }
 function emitRoom(req,room,event='game:room:update'){
@@ -759,7 +759,26 @@ function emitRoom(req,room,event='game:room:update'){
   });
 }
 
-// POST /api/games/rooms — create a private two-player game room.
+// Run writes to one room one at a time, so players submitting together cannot overwrite each other.
+const roomQueues=new Map();
+router.use('/rooms/:code',(req,res,next)=>{
+  if(req.method!=='POST')return next();
+  const key=String(req.params.code).toUpperCase(),prev=roomQueues.get(key)||Promise.resolve();
+  let release;const current=new Promise(r=>{release=r;});const tail=prev.then(()=>current);
+  roomQueues.set(key,tail);
+  prev.then(()=>{
+    const done=()=>{release();if(roomQueues.get(key)===tail)roomQueues.delete(key);};
+    if(res.destroyed||res.writableEnded)return done();
+    res.once('close',done);next();
+  });
+});
+
+async function playerName(userId){
+  try{const u=User&&await User.findByPk(userId,{attributes:['username','displayName']});return u?.displayName||u?.username||'Player';}
+  catch(_){return 'Player';}
+}
+
+// POST /api/games/rooms — create a private game room.
 // targetUserId is optional; when supplied, only that exact account can join.
 router.post('/rooms',async(req,res)=>{
   try{
@@ -827,7 +846,14 @@ router.post('/rooms/:code/join',async(req,res)=>{
     if(!room)return res.status(404).json({error:'Invalid game code'});
     if(new Date()>room.expiresAt||room.status==='closed')return res.status(410).json({error:'This game invitation has expired'});
     if(room.status==='finished')return res.status(409).json({error:'This match is already finished'});
-    if(room.hostId===userId)return res.json({ok:true,room:roomPayload(room),role:'host'});
+    const school=String(req.body?.school||'').trim().slice(0,80),name=await playerName(userId);
+    const members=roomPlayers(room),mine=members.find(p=>sameUser(p.userId,userId));
+    if(mine){
+      mine.name=name;if(school)mine.school=school;
+      await room.update({state:{...(room.state||{}),players:members.map(p=>({...p}))}});
+      emitRoom(req,room);
+      return res.json({ok:true,room:roomPayload(room),role:mine.role});
+    }
     if(room.targetUserId&&room.targetUserId!==userId)return res.status(403).json({error:'This invitation was not sent to your account'});
     const players=roomPlayers(room),existing=players.find(p=>Number(p.userId)===Number(userId));
     if(existing)return res.json({ok:true,room:roomPayload(room),role:existing.role});
@@ -837,7 +863,7 @@ router.post('/rooms/:code/join',async(req,res)=>{
     if(!multi&&room.guestId&&room.guestId!==userId)return res.status(409).json({error:'This game already has another guest'});
     if(multi&&players.length>=ROOM_MAX_PLAYERS)return res.status(409).json({error:'This match is full'});
     const role=multi?'player-'+(players.length+1):'guest';
-    players.push({userId,role,score:null,timeMs:null,answered:0,correct:0,progress:0,currentLevel:room.level,completed:false,joinedAt:new Date().toISOString()});
+    players.push({userId,role,name,school,score:null,timeMs:null,answered:0,correct:0,progress:0,currentLevel:room.level,completed:false,joinedAt:new Date().toISOString()});
     await room.update({guestId:room.guestId||(!multi?userId:null),status:'playing',state:{...(room.state||{}),players,matchStartedAt:room.state?.matchStartedAt||new Date().toISOString()}});
     emitRoom(req,room);
     return res.json({ok:true,room:roomPayload(room),role});
@@ -937,9 +963,10 @@ router.post('/rooms/:code/result',async(req,res)=>{
     if(me.completed)return res.status(409).json({error:'Your match attempt is already submitted'});
     me.score=score;me.timeMs=timeMs;me.completed=true;me.progress=100;me.answered=Math.max(me.answered||0,Number(req.body?.answered)||0);me.correct=Math.max(me.correct||0,Number(req.body?.correct)||0);
     const multi=MULTI_GAMES.has(room.gameType),allDone=(multi?players.length>=2:players.length===2)&&players.every(p=>p.completed);
-    const ranked=[...players].filter(p=>p.completed).sort((a,b)=>(Number(b.score)||0)-(Number(a.score)||0)||((Number(a.timeMs)||Number.MAX_SAFE_INTEGER)-(Number(b.timeMs)||Number.MAX_SAFE_INTEGER)));
+    const key=room.gameType==='trivia'?'correct':'score';
+    const ranked=[...players].filter(p=>p.completed).sort((a,b)=>(Number(b[key])||0)-(Number(a[key])||0)||((Number(a.timeMs)||Number.MAX_SAFE_INTEGER)-(Number(b.timeMs)||Number.MAX_SAFE_INTEGER)));
     if(allDone){
-      const top=Number(ranked[0]?.score||0),winners=ranked.filter(p=>Number(p.score||0)===top),draw=winners.length>1;
+      const top=Number(ranked[0]?.[key]||0),winners=ranked.filter(p=>Number(p[key]||0)===top),draw=winners.length>1;
       const rewardByUser={};
       ranked.forEach((p,i)=>{let reward=room.gameType==='trivia'||room.gameType==='crossword'?(i===0?(draw?50:100):i===1?75:i===2?50:25):(i===0?(draw?25:100):0);rewardByUser[p.userId]=reward;});
       const rewardedUserIds=ranked.filter(p=>rewardByUser[p.userId]>0).map(p=>p.userId);

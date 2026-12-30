@@ -28,7 +28,7 @@ function configureWebPush() {
     return false;
   }
   webpush.setVapidDetails(
-    VAPID_SUBJECT || 'mailto:support@necpa.app',
+    VAPID_SUBJECT || 'mailto:dcha68893@gmail.com',
     VAPID_PUBLIC_KEY,
     VAPID_PRIVATE_KEY
   );
