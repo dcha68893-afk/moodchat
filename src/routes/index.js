@@ -14,26 +14,15 @@ router.use(require('../../middleware/mpesaCallbackGuard'));
 // Record keeping only: NECPRA does not take in, send, withdraw or request money from users (website and app).
 // Recording receipts, offline contributions and cancelling an old request still work, as do M-PESA result callbacks.
 const MONEY_OFF = [/^\/wallet\/(transfer|withdraw|topup|top-up|goals)(\/|$)/i, /^\/(marketplace|payments)\/(payment\/)?wallet\/(transfer|withdraw|topup|top-up)(\/|$)/i,
-  /^\/money\/requests\/?$/i, /^\/money\/requests\/[^/]+\/pay\/?$/i, /^\/money\/circles\/[^/]+\/(contributions|prompt)(\/|$)/i];
+  /^\/money\/requests\/?$/i, /^\/money\/requests\/[^/]+\/pay\/?$/i, /^\/money\/circles\/[^/]+\/(contributions|prompt)(\/|$)/i,
+  // Money is only taken for airtime and data: no shop, listing, coin or scale payments, and no payouts.
+  // (Anchored so that M-PESA result callbacks for earlier payments still get through.)
+  /^\/marketplace\/payment\/mpesa\/?$/i, /^\/payments\/mpesa\/stk-push\/?$/i, /^\/games\/coins\/mpesa\/stk\/?$/i,
+  /^\/(tools\/)?marketplace\/listings\/[^/]+\/purchase\/?$/i, /^\/marketplace\/(seller\/payouts?|admin\/payouts)\//i,
+  /^\/duka\/shops\/[^/]+\/financing\/[^/]+\/pay-stk\/?$/i];
 router.use((req, res, next) => (req.method === 'POST' && MONEY_OFF.some(re => re.test(req.path)))
   ? res.status(403).json({ success: false, message: 'NECPRA keeps records only. Pay outside the app, then record the receipt.', errorCode: 'MONEY_MOVEMENT_OFF' })
   : next());
-
- // Google Play build: the installed app is intentionally limited to Airtime & Data.
- // Website sessions retain the full Money/Chama product. The Play WebView identifies
- // itself with the NecpraPlay user-agent marker used by the existing Play loan gate.
- router.use((req, res, next) => {
-   const isPlayApp = /NecpraPlay/i.test(String(req.get('user-agent') || ''));
-   const restrictedPlayPath = /^\/(?:money|chama-management|wallet)(?:\/|$)/i.test(req.path);
-   if (isPlayApp && restrictedPlayPath) {
-     return res.status(403).json({
-       success: false,
-       message: 'Money and Chama features are not available in the NECPRA Play app. Use Airtime & Data.',
-       errorCode: 'PLAY_MONEY_FEATURES_DISABLED'
-     });
-   }
-   return next();
- });
 
 _slog('🔄 Loading all application routers...');
 
