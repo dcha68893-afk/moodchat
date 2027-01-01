@@ -218,6 +218,46 @@ router.post('/circles/:id/members',wrap(async(req,res)=>{
  return ok(res,{member,created},created?201:200);
 }));
 
+// Join by code: the code is the circle id, shared by the owner. Nothing is visible to the applicant until the owner accepts.
+const UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Row lock so two requests arriving together cannot overwrite each other in settings.joinRequests.
+const withCircle=(d,id,fn)=>d.sequelize.transaction(async t=>{
+ const circle=UUID_RE.test(id)?await d.MoneyCircle.findByPk(id,{transaction:t,lock:t.LOCK.UPDATE}):null;
+ if(!circle||circle.status==='cancelled')throw Object.assign(new Error('No chama matches that code'),{status:404});
+ return fn(circle,t,(circle.settings&&circle.settings.joinRequests)||[]);
+});
+const notifyQuietly=async(userId,circle,title,body,kind)=>{try{await require('../services/moneyReminderWorker').notify(userId,circle,title,body,kind);}catch(e){console.warn('[money] join notify failed',e.message);}};
+router.post('/circles/:id/join-request',wrap(async(req,res)=>{
+ const d=db(),userId=uid(req);if(!userId)return res.status(401).json({success:false,message:'Unauthorized'});
+ const u=await d.Users.findByPk(userId,{attributes:['id','username','firstName','lastName']});
+ const name=(u&&([u.firstName,u.lastName].filter(Boolean).join(' ')||u.username))||('User '+userId);
+ const r=await withCircle(d,req.params.id,async(circle,t,list)=>{
+  const member=await d.MoneyCircleMember.findOne({where:{circleId:circle.id,userId,status:'active'},transaction:t});
+  if(member)throw Object.assign(new Error('You are already a member of this chama'),{status:409});
+  if(list.some(x=>Number(x.userId)===userId))return {circle,isNew:false};
+  if(list.length>=50)throw Object.assign(new Error('This chama has too many pending requests'),{status:429});
+  await circle.update({settings:{...circle.settings,joinRequests:[...list,{userId,name,at:new Date().toISOString()}]}},{transaction:t});
+  return {circle,isNew:true};
+ });
+ if(r.isNew)await notifyQuietly(r.circle.ownerId,r.circle,name+' wants to join "'+r.circle.name+'"','Open the chama to accept or decline.','join_request');
+ return ok(res,{name:r.circle.name},201);
+}));
+router.post('/circles/:id/join-requests/:userId',wrap(async(req,res)=>{
+ const d=db(),userId=uid(req),target=Number(req.params.userId),approve=req.body?.approve===true;
+ const circle=await withCircle(d,req.params.id,async(circle,t,list)=>{
+  if(circle.ownerId!==userId)throw Object.assign(new Error('Only the chama owner can answer requests'),{status:403});
+  if(!list.some(x=>Number(x.userId)===target))throw Object.assign(new Error('That request is no longer pending'),{status:404});
+  if(approve){
+   const [member,created]=await d.MoneyCircleMember.findOrCreate({where:{circleId:circle.id,userId:target},defaults:{circleId:circle.id,userId:target,role:'member',status:'active'},transaction:t});
+   if(!created&&member.status!=='active')await member.update({status:'active'},{transaction:t});
+  }
+  await circle.update({settings:{...circle.settings,joinRequests:list.filter(x=>Number(x.userId)!==target)}},{transaction:t});
+  return circle;
+ });
+ if(approve)await notifyQuietly(target,circle,'You joined "'+circle.name+'"','The owner accepted your request.','added');
+ return ok(res,{approved:approve});
+}));
+
 // Groups the caller administers (to pick one when creating a chama for a group).
 router.get('/my-groups',wrap(async(req,res)=>{
  const d=db(),userId=uid(req);if(!userId)return res.status(401).json({success:false,message:'Unauthorized'});
