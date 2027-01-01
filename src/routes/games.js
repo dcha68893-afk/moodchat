@@ -243,12 +243,12 @@ router.get('/leaderboard/friends', async (req, res) => {
     const { Op } = db.Sequelize || require('sequelize');
     const friendships = await Friend.findAll({
       where: {
-        [Op.or]: [{ requesterId: userId }, { receiverId: userId }],
+        [Op.or]: [{ requesterId: userId }, { addresseeId: userId }],
         status: 'accepted',
       },
-      attributes: ['requesterId', 'receiverId'],
+      attributes: ['requesterId', 'addresseeId'],
     });
-    const friendIds = friendships.map(f => f.requesterId === userId ? f.receiverId : f.requesterId);
+    const friendIds = friendships.map(f => f.requesterId === userId ? f.addresseeId : f.requesterId);
     friendIds.push(userId); // include self
 
     const records = await GameProgress.findAll({
@@ -793,8 +793,8 @@ router.post('/rooms',async(req,res)=>{
       const friend=await Friend.findOne({where:{
         status:'accepted',
         [Op.or]:[
-          {requesterId:userId,receiverId:Number(targetUserId)},
-          {requesterId:Number(targetUserId),receiverId:userId}
+          {requesterId:userId,addresseeId:Number(targetUserId)},
+          {requesterId:Number(targetUserId),addresseeId:userId}
         ]
       }});
       if(!friend)return res.status(403).json({error:'You can only invite an accepted friend'});
