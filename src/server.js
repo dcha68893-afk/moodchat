@@ -4777,6 +4777,10 @@ class Application {
         });
         
         // API health (public)
+        this.app.get('/api/app-version', (req, res) => {
+            res.json({ versionCode: Number(process.env.ANDROID_LATEST_VERSION_CODE) || 0 });
+        });
+
         this.app.get('/api/health', (req, res) => {
             logger.logPublicRouteAccess(req.path, req.method);
             systemState.incrementMetric('publicRouteAccess');

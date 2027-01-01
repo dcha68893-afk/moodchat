@@ -137,7 +137,7 @@ const productOut = (r) => {
   const buy = N(r.buying_price), sell = N(r.selling_price);
   return {
     id: r.id, shopId: r.shop_id, name: r.name, description: r.description || null, barcode: r.barcode, category: r.category, unit: r.unit,
-    buyingPrice: buy, sellingPrice: sell, stockQty: stock, minStock: min, isActive: r.is_active,
+    buyingPrice: buy, sellingPrice: sell, discountPercent: N(r.discount_percent || 0), stockQty: stock, minStock: min, isActive: r.is_active,
     packUnit: r.pack_unit || null, packSize: r.pack_size == null ? null : N(r.pack_size),
     isLowStock: stock <= 0 || (min > 0 && stock <= min),
     isOutOfStock: stock <= 0,
@@ -547,6 +547,59 @@ function buildRouter(opts = {}) {
       { shopId: shop.id, customerId });
     res.json({ success: true, data: { entries: rows.map((r) => ({ id: r.id, kind: r.kind, amount: Number(r.amount), note: r.note, createdAt: r.created_at })) } });
   }));
+
+  const linkTable = () => run('CREATE TABLE IF NOT EXISTS duka_deni_links (customer_id UUID PRIMARY KEY, shop_id UUID NOT NULL, user_id INTEGER NOT NULL)', {});
+
+  // Only a user who has joined this shop can be linked, and only by the owner.
+  router.post('/shops/:shopId/deni/:customerId/link', wrap(async (req, res) => {
+    const shop = await ownedShop(req, { write: true });
+    const customerId = uuid(req.params.customerId, 'Customer', { required: true });
+    const username = str(ensureObject(req.body).username, 'Username', { max: 80, required: true }).replace(/^@/, '');
+    const [c] = await run('SELECT id FROM duka_customers WHERE id = :customerId AND shop_id = :shopId', { customerId, shopId: shop.id });
+    if (!c) throw new HttpError(404, 'Customer not found', 'CUSTOMER_NOT_FOUND');
+    const [u] = await run('SELECT u.id FROM "Users" u JOIN duka_members m ON m.user_id = u.id AND m.shop_id = :shopId WHERE lower(u.username) = lower(:username)', { shopId: shop.id, username });
+    if (!u) throw new HttpError(404, 'No member of your duka has that username', 'NOT_MEMBER');
+    await linkTable();
+    await run('INSERT INTO duka_deni_links (customer_id,shop_id,user_id) VALUES (:customerId,:shopId,:u) ON CONFLICT (customer_id) DO UPDATE SET user_id = :u', { customerId, shopId: shop.id, u: u.id });
+    res.json({ success: true, data: { linked: true } });
+  }));
+
+  router.get('/market/my-deni', wrap(async (req, res) => {
+    await linkTable();
+    const rows = await run(
+      `SELECT s.name AS shop_name, l.customer_id, e.kind, e.amount, e.note, e.created_at
+         FROM duka_deni_links l JOIN duka_shops s ON s.id = l.shop_id
+         JOIN duka_deni_entries e ON e.customer_id = l.customer_id AND e.shop_id = l.shop_id
+        WHERE l.user_id = :u ORDER BY e.created_at DESC`, { u: req.user.id });
+    const shops = new Map();
+    for (const r of rows) {
+      const x = shops.get(r.customer_id) || { shopName: r.shop_name, cents: 0, entries: [] };
+      x.cents += (r.kind === 'debt' ? 1 : -1) * toCents(Number(r.amount));
+      x.entries.push({ kind: r.kind, amount: Number(r.amount), note: r.note, createdAt: r.created_at });
+      shops.set(r.customer_id, x);
+    }
+    res.json({ success: true, data: { shops: [...shops.values()].map((x) => ({ shopName: x.shopName, balance: x.cents / 100, entries: x.entries })) } });
+  }));
+
+  async function changeEntry(req, remove) {
+    const entryId = uuid(req.params.entryId, 'Entry', { required: true });
+    await tx(async (t) => {
+      const shop = await ownedShop(req, { write: true, t, lock: true });
+      const [e] = await run('SELECT * FROM duka_deni_entries WHERE id = :entryId AND shop_id = :shopId', { entryId, shopId: shop.id }, t);
+      if (!e) throw new HttpError(404, 'Entry not found', 'ENTRY_NOT_FOUND');
+      if (remove) await run('DELETE FROM duka_deni_entries WHERE id = :entryId RETURNING id', { entryId }, t);
+      else {
+        const amount = money(req.body.amount, 'Amount', { required: true });
+        if (!(amount > 0)) throw new HttpError(400, 'Amount must be greater than zero', 'VALIDATION_ERROR');
+        await run('UPDATE duka_deni_entries SET amount = :amount, note = :note WHERE id = :entryId RETURNING id', { entryId, amount, note: str(req.body.note, 'Note', { max: 240 }) }, t);
+      }
+      const [r] = await run(`SELECT COALESCE(SUM(CASE WHEN kind = 'debt' THEN amount ELSE -amount END), 0) AS balance FROM duka_deni_entries WHERE shop_id = :shopId AND customer_id = :c`, { shopId: shop.id, c: e.customer_id }, t);
+      if (Number(r.balance) < 0) throw new HttpError(409, 'Payments would be more than the debt. Correct the payment first.', 'OVERPAYMENT');
+      await audit(t, req, shop.id, remove ? 'deni.delete' : 'deni.edit', 'customer', e.customer_id, { amount: Number(e.amount), note: e.note }, remove ? null : { amount: Number(req.body.amount), note: req.body.note });
+    });
+  }
+  router.patch('/shops/:shopId/deni/entries/:entryId', wrap(async (req, res) => { await changeEntry(req, false); res.json({ success: true }); }));
+  router.delete('/shops/:shopId/deni/entries/:entryId', wrap(async (req, res) => { await changeEntry(req, true); res.json({ success: true }); }));
 
   router.post('/shops/:shopId/deni', wrap(async (req, res) => {
     const b = ensureObject(req.body);
