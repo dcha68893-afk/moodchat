@@ -524,6 +524,61 @@ function buildRouter(opts = {}) {
     res.status(out.created ? 201 : 200).json({ success: true, data: { customer: customerOut(out.customer), idempotent: !out.created } });
   }));
 
+  /* ───── Deni book: quick + (took goods on credit) / - (paid) per customer ───── */
+  router.get('/shops/:shopId/deni', wrap(async (req, res) => {
+    const shop = await ownedShop(req);
+    const rows = await run(
+      `SELECT c.id, c.name, c.phone,
+              COALESCE(SUM(CASE WHEN e.kind = 'debt' THEN e.amount ELSE -e.amount END), 0) AS balance
+         FROM duka_customers c
+         LEFT JOIN duka_deni_entries e ON e.customer_id = c.id AND e.shop_id = c.shop_id
+        WHERE c.shop_id = :shopId AND c.is_active
+        GROUP BY c.id, c.name, c.phone
+        ORDER BY balance DESC, lower(c.name) ASC`, { shopId: shop.id });
+    res.json({ success: true, data: { customers: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, balance: Number(r.balance) })) } });
+  }));
+
+  router.get('/shops/:shopId/deni/:customerId', wrap(async (req, res) => {
+    const shop = await ownedShop(req);
+    const customerId = uuid(req.params.customerId, 'Customer', { required: true });
+    const rows = await run(
+      `SELECT id, kind, amount, note, created_at FROM duka_deni_entries
+        WHERE shop_id = :shopId AND customer_id = :customerId ORDER BY created_at DESC LIMIT 200`,
+      { shopId: shop.id, customerId });
+    res.json({ success: true, data: { entries: rows.map((r) => ({ id: r.id, kind: r.kind, amount: Number(r.amount), note: r.note, createdAt: r.created_at })) } });
+  }));
+
+  router.post('/shops/:shopId/deni', wrap(async (req, res) => {
+    const b = ensureObject(req.body);
+    const id = uuid(b.id, 'Entry id', { required: true });
+    const customerId = uuid(b.customerId, 'Customer', { required: true });
+    if (b.kind !== 'debt' && b.kind !== 'paid') throw new HttpError(400, 'Choose debt or paid', 'VALIDATION_ERROR');
+    const amount = money(b.amount, 'Amount', { required: true });
+    if (!(amount > 0)) throw new HttpError(400, 'Amount must be greater than zero', 'VALIDATION_ERROR');
+    const note = str(b.note, 'Note', { max: 240 });
+    await tx(async (t) => {
+      const shop = await ownedShop(req, { write: true, t, lock: true });
+      const [existing] = await run('SELECT shop_id FROM duka_deni_entries WHERE id = :id', { id }, t);
+      if (existing) {
+        if (existing.shop_id !== shop.id) throw new HttpError(409, 'This id is already in use', 'ID_CONFLICT');
+        return; // retried offline entry: already saved
+      }
+      const [customer] = await run('SELECT id FROM duka_customers WHERE id = :customerId AND shop_id = :shopId', { customerId, shopId: shop.id }, t);
+      if (!customer) throw new HttpError(404, 'Customer not found', 'CUSTOMER_NOT_FOUND');
+      if (b.kind === 'paid') {
+        const [r] = await run(
+          `SELECT COALESCE(SUM(CASE WHEN kind = 'debt' THEN amount ELSE -amount END), 0) AS balance
+             FROM duka_deni_entries WHERE shop_id = :shopId AND customer_id = :customerId`, { shopId: shop.id, customerId }, t);
+        if (toCents(amount) > toCents(Number(r.balance))) throw new HttpError(409, 'That is more than the customer owes', 'OVERPAYMENT');
+      }
+      await run(
+        `INSERT INTO duka_deni_entries (id,shop_id,customer_id,kind,amount,note,created_by)
+         VALUES (:id,:shopId,:customerId,:kind,:amount,:note,:userId) RETURNING id`,
+        { id, shopId: shop.id, customerId, kind: b.kind, amount, note, userId: req.user.id }, t);
+    });
+    res.status(201).json({ success: true, data: { id } });
+  }));
+
   /* ───── Sales / POS ───── */
   function parseSaleBody(b) {
     const id = uuid(b.id, 'Sale id', { required: true });
