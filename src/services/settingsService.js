@@ -213,7 +213,7 @@ class SettingsService {
     }
 
     const language     = settingsData.language || settingsData.appearance?.language;
-    const validLangs   = ['en', 'es', 'fr', 'de', 'zh', 'ja', 'ko', 'ru', 'ar', 'pt', 'it', 'nl', 'pl', 'sv', 'tr'];
+    const validLangs   = ['en', 'sw', 'es', 'fr', 'de', 'zh', 'ja', 'ko', 'ru', 'ar', 'pt', 'it', 'nl', 'pl', 'sv', 'tr'];
     if (language && !validLangs.includes(language)) {
       throw new ValidationError('Invalid language');
     }

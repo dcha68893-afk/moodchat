@@ -280,7 +280,7 @@ function _ensureTheme(value) {
 }
 
 function _normalizeLanguage(value) {
-    const allowed = ['en', 'es', 'fr', 'de', 'ar', 'zh', 'ja', 'ru'];
+    const allowed = ['en', 'sw', 'es', 'fr', 'de', 'ar', 'zh', 'ja', 'ru'];
     return allowed.includes(value) ? value : 'en';
 }
 

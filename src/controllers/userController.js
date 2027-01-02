@@ -860,10 +860,10 @@ class UserController {
         });
       }
 
-      if (settings.language && !['en', 'es', 'fr', 'de', 'it'].includes(settings.language)) {
+      if (settings.language && !['en', 'sw', 'es', 'fr', 'de', 'it'].includes(settings.language)) {
         return res.status(400).json({
           success: false,
-          message: 'Language must be en, es, fr, de, or it',
+          message: 'Language must be en, sw, es, fr, de, or it',
           timestamp: new Date().toISOString()
         });
       }
