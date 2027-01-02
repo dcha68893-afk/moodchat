@@ -12,4 +12,14 @@ async function hiddenIds(sequelize, viewerId, { forSearch = false } = {}) {
     { replacements: { viewerId: Number(viewerId) }, type: sequelize.QueryTypes.SELECT });
   return rows.map(r => Number(r.id));
 }
-module.exports = { hiddenIds };
+// The admin account(s), identified the same way routes/admin.js does: ADMIN_USER_IDS, ADMIN_EMAIL, ADMIN_USERNAME or an admin role.
+async function adminIds(sequelize) {
+  const ids = String(process.env.ADMIN_USER_IDS || '').split(',').map(v => Number(v.trim())).filter(n => Number.isInteger(n) && n > 0);
+  const rows = await sequelize.query(
+    `SELECT id FROM "Users" WHERE lower("role"::text) IN ('admin','superadmin','administrator')
+       OR (:email <> '' AND lower("email") = :email) OR (:username <> '' AND lower("username") = :username)`,
+    { replacements: { email: String(process.env.ADMIN_EMAIL || '').toLowerCase().trim(), username: String(process.env.ADMIN_USERNAME || '').toLowerCase().trim() },
+      type: sequelize.QueryTypes.SELECT });
+  return [...new Set([...ids, ...rows.map(r => Number(r.id))])];
+}
+module.exports = { hiddenIds, adminIds };

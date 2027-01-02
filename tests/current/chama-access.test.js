@@ -61,9 +61,12 @@ test("member cannot open another member's repayment schedule", async () => {
   expect((await as(2, 'get', '/circles/c1/loans/9/schedule')).status).toBe(404);
   expect((await as(3, 'get', '/circles/c1/loans/9/schedule')).status).toBe(200);
 });
-test('member cannot submit a receipt in another name', async () => {
-  const res = await as(2, 'post', '/circles/c1/extended/payment-reconciliation').send({ amount: 10, reference: 'R1', memberId: 3 });
-  expect(res.status).toBe(403);
+test('receipt reconciliation and welfare can no longer be submitted', async () => {
+  for (const kind of ['payment-reconciliation', 'welfare']) {
+    const res = await as(2, 'post', '/circles/c1/extended/' + kind).send({ amount: 10, reference: 'R1', reason: 'x', memberId: 2 });
+    expect(res.status).toBe(400);
+  }
+  expect(mockState.calls.some((c) => /INSERT INTO chama_extended_records/.test(c.sql))).toBe(false);
 });
 test('treasurer cannot verify their own receipt', async () => {
   mockState.roles = { 2: 'treasurer' };

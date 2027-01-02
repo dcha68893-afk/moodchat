@@ -58,7 +58,6 @@ const PUBLIC_PATHS = [
   '/status/public',
   '/status/trending',
   '/status/search',
-  '/status/mood/:moodType',
   '/status/:statusId',
   '/status/:statusId/comments',
   '/status/:statusId/likes',
@@ -81,7 +80,6 @@ const PUBLIC_PATHS = [
 //    GET  /api/status/public
 //    GET  /api/status/trending
 //    GET  /api/status/search
-//    GET  /api/status/mood/:moodType
 //    GET  /api/status/:statusId
 //    GET  /api/status/:statusId/comments
 //    GET  /api/status/:statusId/likes
@@ -550,7 +548,6 @@ _slog('      GET    /api/status/');
 _slog('      GET    /api/status/public');
 _slog('      GET    /api/status/trending');
 _slog('      GET    /api/status/search');
-_slog('      GET    /api/status/mood/:moodType');
 _slog('      GET    /api/status/:statusId');
 _slog('      GET    /api/status/:statusId/comments');
 _slog('      GET    /api/status/:statusId/likes');
@@ -584,7 +581,6 @@ router.get('/status/auth-info', (req, res) => {
       { method: 'GET', path: '/api/status/public', description: 'Alias for public statuses' },
       { method: 'GET', path: '/api/status/trending', description: 'Get trending statuses (last 24h)' },
       { method: 'GET', path: '/api/status/search', description: 'Search public statuses', queryParams: ['q'] },
-      { method: 'GET', path: '/api/status/mood/:moodType', description: 'Filter statuses by mood' },
       { method: 'GET', path: '/api/status/:statusId', description: 'Get single status (public if isPublic=true)' },
       { method: 'GET', path: '/api/status/:statusId/comments', description: 'Get comments on a status' },
       { method: 'GET', path: '/api/status/:statusId/likes', description: 'Get likes on a status' },

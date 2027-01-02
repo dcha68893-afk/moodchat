@@ -1,6 +1,7 @@
 const express = require('express');
 const { Op } = require('sequelize');
 const db = require('../models');
+const { hiddenIds } = require('../utils/userVisibility');
 
 const router = express.Router();
 
@@ -147,54 +148,42 @@ router.get('/search', async (req,res) => {
   } catch(error){console.error('[FriendDiscovery] search',error);return res.status(500).json({success:false,message:'Unable to search users'});}
 });
 
-router.get('/browse', async (req,res) => {
-  try {
-    const userId=me(req); if(!userId) return res.status(401).json({success:false,message:'Authentication required'});
-    // FIX (Discover capped at 30/60 users): allow bigger pages (up to 200) so the app can load EVERY user in few requests.
-    // Paging with offset/hasMore is unchanged, so older app versions keep working.
-    const limit=Math.min(Math.max(Number(req.query.limit)||30,1),200);
-    const offset=Math.max(Number(req.query.offset)||0,0);
-    // FIX (NEW USERS NOT DETECTED): this listed users A-Z with a 30-row page, so a newly registered user (any name sorting after the
-    // first 30) never appeared in Browse. Newest accounts come first now; offset paging still reaches everyone.
-    const users=await Users.findAll({where:{id:{[Op.ne]:userId},isActive:true},attributes:attrs,order:[['createdAt','DESC'],['id','DESC']],limit,offset});
-    const count=await Users.count({where:{id:{[Op.ne]:userId},isActive:true}});
-    return res.json({success:true,data:{users:await decorate(userId,users),total:count,offset,limit,hasMore:offset+users.length<count}});
-  } catch(error){console.error('[FriendDiscovery] browse',error);return res.status(500).json({success:false,message:'Unable to browse users'});}
-});
+// DISCOVER shows only friends of the viewer's friends, most mutual friends first, one small page at a time.
+// Anyone else is reached by searching for their name.
+async function friendsOfFriends(userId) {
+  const mine=await Friend.findAll({where:{status:'accepted',[Op.or]:[{requesterId:userId},{addresseeId:userId}]},attributes:['requesterId','addresseeId']});
+  const direct=new Set(mine.map(f=>Number(f.requesterId)===userId?Number(f.addresseeId):Number(f.requesterId)));
+  const scores=new Map();
+  if(!direct.size) return scores;
+  const second=await Friend.findAll({where:{status:'accepted',[Op.or]:[{requesterId:{[Op.in]:[...direct]}},{addresseeId:{[Op.in]:[...direct]}}]},attributes:['requesterId','addresseeId']});
+  for(const f of second){const a=Number(f.requesterId),b=Number(f.addresseeId);
+    if(direct.has(a)&&b!==userId&&!direct.has(b)) scores.set(b,(scores.get(b)||0)+1);
+    if(direct.has(b)&&a!==userId&&!direct.has(a)) scores.set(a,(scores.get(a)||0)+1);
+  }
+  for(const id of await hiddenIds(sequelize,userId,{forSearch:true})) scores.delete(id);
+  return scores;
+}
 
-router.get('/suggestions', async (req,res) => {
-  try {
-    const userId=me(req); if(!userId) return res.status(401).json({success:false,message:'Authentication required'});
-    const limit=Math.min(Math.max(Number(req.query.limit)||20,1),40);
-    const mine=await Friend.findAll({where:{status:'accepted',[Op.or]:[{requesterId:userId},{addresseeId:userId}]},attributes:['requesterId','addresseeId']});
-    const directIds=new Set(); for(const f of mine) directIds.add(Number(f.requesterId)===userId?Number(f.addresseeId):Number(f.requesterId));
-    if(!directIds.size){
-      const users=await Users.findAll({where:{id:{[Op.ne]:userId},isActive:true},attributes:attrs,order:[['createdAt','DESC']],limit});
-      return res.json({success:true,data:{users:await decorate(userId,users),reason:'discover'}});
-    }
-    const second=await Friend.findAll({where:{status:'accepted',[Op.or]:[
-      {requesterId:{[Op.in]:[...directIds]}},{addresseeId:{[Op.in]:[...directIds]}}
-    ]},attributes:['requesterId','addresseeId']});
-    const scores=new Map();
-    for(const f of second){const a=Number(f.requesterId),b=Number(f.addresseeId);
-      if(directIds.has(a)&&b!==userId&&!directIds.has(b)) scores.set(b,(scores.get(b)||0)+1);
-      if(directIds.has(b)&&a!==userId&&!directIds.has(a)) scores.set(a,(scores.get(a)||0)+1);
-    }
-    // Reserve a few slots for the NEWEST accounts so a brand-new user (who has no mutual friends yet) always shows up.
-    const mutualSlots=Math.max(limit-6,1);
-    const ids=[...scores.entries()].sort((a,b)=>b[1]-a[1]||a[0]-b[0]).slice(0,mutualSlots).map(x=>x[0]);
-    let users=ids.length?await Users.findAll({where:{id:{[Op.in]:ids},isActive:true},attributes:attrs}):[];
-    const order=new Map(ids.map((id,i)=>[id,i])); users.sort((a,b)=>(order.get(Number(a.id))??999)-(order.get(Number(b.id))??999));
-    if(users.length<limit){
-      const skip=[userId,...directIds,...users.map(u=>Number(u.id))];
-      const fill=await Users.findAll({where:{id:{[Op.notIn]:skip},isActive:true},attributes:attrs,order:[['createdAt','DESC'],['id','DESC']],limit:limit-users.length});
-      users=users.concat(fill);
-    }
-    const decorated=await decorate(userId,users);
-    for(const u of decorated) u.mutualCount=scores.get(Number(u.id))||u.mutualCount||0;
-    return res.json({success:true,data:{users:decorated,reason:ids.length?'mutuals':'discover'}});
-  } catch(error){console.error('[FriendDiscovery] suggestions',error);return res.status(500).json({success:false,message:'Unable to load suggestions'});}
-});
+async function discoverPage(userId,offset,limit) {
+  const scores=await friendsOfFriends(userId);
+  const active=scores.size?await Users.findAll({where:{id:{[Op.in]:[...scores.keys()]},isActive:true,isBanned:{[Op.not]:true}},attributes:attrs}):[];
+  active.sort((a,b)=>scores.get(Number(b.id))-scores.get(Number(a.id))||Number(b.id)-Number(a.id));
+  const users=await decorate(userId,active.slice(offset,offset+limit));
+  for(const u of users) u.mutualCount=scores.get(Number(u.id));
+  return {users,total:active.length,offset,limit,hasMore:offset+users.length<active.length,reason:'mutuals'};
+}
+
+// Both routes answer the same way, so app versions already installed get the same rule without an update.
+for (const [path,max] of [['/browse',100],['/suggestions',40]]) {
+  router.get(path, async (req,res) => {
+    try {
+      const userId=me(req); if(!userId) return res.status(401).json({success:false,message:'Authentication required'});
+      const limit=Math.min(Math.max(Number(req.query.limit)||8,1),max);
+      const offset=Math.max(Number(req.query.offset)||0,0);
+      return res.json({success:true,data:await discoverPage(userId,offset,limit)});
+    } catch(error){console.error('[FriendDiscovery] '+path,error);return res.status(500).json({success:false,message:'Unable to load people'});}
+  });
+}
 
 router.put('/location', async (req,res) => {
   try {

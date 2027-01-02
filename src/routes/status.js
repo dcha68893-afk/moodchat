@@ -4,6 +4,7 @@ const express = require('express');
 const asyncHandler = require('express-async-handler');
 const { Op, fn, col } = require('sequelize');
 const { authenticateToken, optionalAuthenticateToken } = require('../middleware/auth');
+const { adminIds } = require('../utils/userVisibility');
 const { ensureStatusSchema } = require('../services/statusSchema');
 const { apiRateLimiter } = require('../middleware/rateLimiter');
 
@@ -14,7 +15,7 @@ const { AsyncLocalStorage } = require('async_hooks');
 // /vibes call). Now each distinct owner / block pair / viewer-friend list is loaded once
 // per request. It lives only for the request, so blocks and friendships are never stale.
 const requestMemo = new AsyncLocalStorage();
-router.use((req, _res, next) => requestMemo.run({ owners: new Map(), blocks: new Map(), friends: new Map() }, next));
+router.use((req, _res, next) => requestMemo.run({ owners: new Map(), blocks: new Map(), friends: new Map(), admins: new Map() }, next));
 function memo(kind, key, load) {
   const store = requestMemo.getStore();
   if (!store) return load();
@@ -69,12 +70,15 @@ router.use((req, res, next) => {
   next();
 });
 
+// Admin announcements: statuses and vibes posted by the admin reach every user.
+const admins = () => memo('admins', 'all', () => adminIds(db().sequelize).catch(e => { console.warn('[status] admin lookup failed:', e.message); return []; }));
+
 async function ownerPayload(status) {
   const UserModel = Users();
   const user = UserModel ? await memo('owners', String(status.userId), () => UserModel.findByPk(status.userId, { attributes: ['id', 'username', 'displayName', 'avatar'] }).catch(() => null)) : null;
   return {
     ...status.toJSON(),
-    owner: user ? user.toJSON() : { id: status.userId, username: 'User', displayName: 'User', avatar: null },
+    owner: { ...(user ? user.toJSON() : { id: status.userId, username: 'User', displayName: 'User', avatar: null }), isAdmin: (await admins()).includes(Number(status.userId)) },
   };
 }
 
@@ -82,6 +86,9 @@ async function canView(status, viewerId) {
   if (!status || !status.isActive || new Date(status.expiresAt).getTime() <= Date.now()) return false;
   if ((status.publicationTarget === 'vibe' || status.publicationTarget === 'both') && status.vibeExpiresAt && new Date(status.vibeExpiresAt).getTime() <= Date.now()) return false;
   if (status.userId === viewerId) return true;
+  // An admin post is shown even if the viewer and the admin have blocked each other, and without being friends.
+  // "Only me" and "only selected people" are still respected.
+  if ((await admins()).includes(Number(status.userId)) && status.privacy !== 'private' && status.privacy !== 'only_share_with') return true;
   // FIX (BLOCKING DID NOTHING): blockUser() used to be a no-op stub — nothing ever actually
   // stopped a blocked user from seeing your posts. Now that blocks persist (UserBlock model),
   // enforce it here so it's a single check every status/vibe view already goes through, in
@@ -230,6 +237,7 @@ router.post('/', authenticateToken, requireUser, apiRateLimiter, asyncHandler(as
   const status = await Status().create(data);
   const result = await ownerPayload(status);
   const io = global.__socketIO;
+  if (io && result.owner.isAdmin && data.privacy !== 'private' && data.privacy !== 'only_share_with') io.emit('status:new', { story: result });
   if (io) {
     io.to('user:' + userId).emit('status:new', { story: result });
     io.to('user_' + userId).emit('status:new', { story: result });
@@ -250,6 +258,7 @@ router.get('/', optionalAuthenticateToken, apiRateLimiter, asyncHandler(async (r
   if (!Number.isFinite(userId)||userId<=0) return res.json({success:true,featureVersion:'status-5.2',data:[]});
   const friends = await Friend().getUserFriends(userId, 'accepted');
   const ids = friends.map(f => Number(f.friend?.requesterId) === userId ? Number(f.friend?.addresseeId) : Number(f.friend?.requesterId)).filter(Number.isFinite);
+  for (const id of await admins()) if (id !== userId && !ids.includes(id)) ids.push(id);
   const statuses = await Status().getFriendsStatuses(userId, ids);
   const visible = [];
   for (const s of statuses) if (s.publicationTarget !== 'vibe' && await canView(s, userId)) visible.push(await ownerPayload(s));
@@ -269,6 +278,7 @@ router.get('/friends', authenticateToken, requireUser, apiRateLimiter, asyncHand
   const userId = uid(req);
   const friends = await Friend().getUserFriends(userId, 'accepted');
   const ids = friends.map(f => Number(f.friend?.requesterId) === userId ? Number(f.friend?.addresseeId) : Number(f.friend?.requesterId)).filter(Number.isFinite);
+  for (const id of await admins()) if (id !== userId && !ids.includes(id)) ids.push(id);
   const statuses = await Status().getFriendsStatuses(userId, ids);
   const visible = [];
   for (const s of statuses) if (s.publicationTarget !== 'vibe' && await canView(s, userId)) visible.push(await ownerPayload(s));
@@ -283,9 +293,14 @@ router.get('/friends', authenticateToken, requireUser, apiRateLimiter, asyncHand
 }));
 
 // Public feed / trending.
-router.get('/public', apiRateLimiter, asyncHandler(async (req, res) => {
-  const statuses = await Status().findAll({ where: { isActive: true, publicationTarget: { [Op.ne]: 'vibe' }, isPublic: true, expiresAt: { [Op.gt]: new Date() } }, order: [['createdAt', 'DESC']], limit: 100 });
-  return res.json({ success: true, data: await Promise.all(statuses.map(ownerPayload)) });
+router.get('/public', optionalAuthenticateToken, apiRateLimiter, asyncHandler(async (req, res) => {
+  const viewer = uid(req) || 0;
+  const adminList = await admins();
+  const audience = adminList.length ? [{ isPublic: true }, { userId: { [Op.in]: adminList }, privacy: { [Op.notIn]: ['private', 'only_share_with'] } }] : [{ isPublic: true }];
+  const statuses = await Status().findAll({ where: { isActive: true, publicationTarget: { [Op.ne]: 'vibe' }, [Op.or]: audience, expiresAt: { [Op.gt]: new Date() } }, order: [['createdAt', 'DESC']], limit: 100 });
+  const visible = [];
+  for (const s of statuses) if (!viewer || await canView(s, viewer)) visible.push(await ownerPayload(s));
+  return res.json({ success: true, data: visible });
 }));
 
 router.get('/trending', apiRateLimiter, asyncHandler(async (req, res) => {
@@ -300,11 +315,6 @@ router.get('/search', apiRateLimiter, asyncHandler(async (req, res) => {
     where: { isActive: true, publicationTarget: { [Op.ne]: 'vibe' }, expiresAt: { [Op.gt]: new Date() }, isPublic: true, [Op.or]: [{ content: { [Op.iLike]: '%' + q + '%' } }, { caption: { [Op.iLike]: '%' + q + '%' } }] },
     order: [['createdAt', 'DESC']], limit: 50,
   });
-  return res.json({ success: true, data: await Promise.all(statuses.map(ownerPayload)) });
-}));
-
-router.get('/mood/:moodType', apiRateLimiter, asyncHandler(async (req, res) => {
-  const statuses = await Status().findAll({ where: { moodType: req.params.moodType, isActive: true, publicationTarget: { [Op.ne]: 'vibe' }, expiresAt: { [Op.gt]: new Date() }, isPublic: true }, order: [['createdAt', 'DESC']], limit: 50 });
   return res.json({ success: true, data: await Promise.all(statuses.map(ownerPayload)) });
 }));
 
@@ -378,6 +388,11 @@ router.get('/vibes', authenticateToken, requireUser, apiRateLimiter, asyncHandle
     }
   }
   if(mode==='forYou'||mode==='public'){
+    const adminList=(await admins()).filter(id=>id!==userId);
+    if(adminList.length){
+      const rows=await Status().findAll({where:{...base,userId:{[Op.in]:adminList}},order:[['createdAt','DESC']],limit:50});
+      for(const s of rows) if(await canView(s,userId)){byId.set(String(s.id),await ownerPayload(s));bump(String(s.id),3);}
+    }
     const pubWhere=mode==='public'?{...base,isPublic:true,userId:{[Op.ne]:userId}}:{...base,isPublic:true};
     const pubs=await Status().findAll({where:pubWhere,order:[['createdAt','DESC']],limit:200});
     for(const s of pubs) if(await canView(s,userId)){byId.set(String(s.id),await ownerPayload(s));bump(String(s.id),1);}

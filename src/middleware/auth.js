@@ -37,7 +37,6 @@ const isPublicPath = (req) => {
         fullPath === '/api/status/public' ||
         fullPath === '/api/status/trending' ||
         fullPath === '/api/status/search' ||
-        /^\/api\/status\/mood\/[^/]+$/.test(fullPath) ||
         /^\/api\/status\/(?!my$|friends$|stats$|user(?:\/|$)|health$|public$|trending$|search$|mood(?:\/|$)|view$)[^/]+$/.test(fullPath) ||
         /^\/api\/status\/(?!my$|friends$|stats$|user(?:\/|$)|health$|public$|trending$|search$|mood(?:\/|$)|view$)[^/]+\/comments$/.test(fullPath) ||
         /^\/api\/status\/(?!my$|friends$|stats$|user(?:\/|$)|health$|public$|trending$|search$|mood(?:\/|$)|view$)[^/]+\/likes$/.test(fullPath) ||
