@@ -161,6 +161,17 @@ async function sendToSubscription(subscription, payload) {
   }
 }
 
+// Automatic choice between app and website alerts: when Firebase has just accepted this alert for the person's
+// installed Android app, skip their Android browser subscriptions. Otherwise the website alert is the fallback.
+// Desktop browsers and iPhones always receive it.
+async function _subscriptionsFor(userId, sequelize, appAccepted) {
+  const q = (sql) => sequelize.query(sql, { replacements: { userId }, type: sequelize.QueryTypes.SELECT });
+  let subs;
+  try { subs = await q(`SELECT id, endpoint, p256dh, auth, "userAgent" FROM push_subscriptions WHERE "userId"=:userId`); }
+  catch (_) { return q(`SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE "userId"=:userId`); }
+  return appAccepted ? (subs || []).filter(s => !/Android/i.test(String(s.userAgent || ''))) : subs;
+}
+
 // ── Send to all user subscriptions ───────────────────────────────────────────
 // FIX: sendToUser previously sent a push notification unconditionally to
 // every subscribed device, never checking whether the recipient had turned
@@ -202,10 +213,9 @@ async function sendToUser(userId, type, data, sequelize) {
   const prefs = await _getRecipientNotificationPrefs(userId, type, sequelize);
   if (!prefs.enabled) return 0;
 
-  const subs = await sequelize.query(
-    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE "userId"=:userId`,
-    { replacements: { userId }, type: sequelize.QueryTypes.SELECT }
-  );
+  const subs = type === 'duka:financing'
+    ? await sequelize.query(`SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE "userId"=:userId`, { replacements: { userId }, type: sequelize.QueryTypes.SELECT })
+    : await _subscriptionsFor(userId, sequelize, data && data.appAccepted);
   if (!subs || subs.length === 0) return 0;
 
   const payload   = _buildPayload(type, data);
@@ -234,12 +244,9 @@ async function sendToUser(userId, type, data, sequelize) {
 }
 
 // ── Everything that is not a direct message (groups, status, friend requests…) ──
-async function sendGeneric(userId, payload, sequelize) {
+async function sendGeneric(userId, payload, sequelize, appAccepted) {
   if (!webpush || !sequelize) return 0;
-  const subs = await sequelize.query(
-    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE "userId"=:userId`,
-    { replacements: { userId }, type: sequelize.QueryTypes.SELECT }
-  );
+  const subs = await _subscriptionsFor(userId, sequelize, appAccepted);
   const expired = [];
   let delivered = 0;
   await Promise.allSettled((subs || []).map(async (sub) => {

@@ -153,6 +153,7 @@ async function sendToMultipleTokens(tokens, notification, data = {}, sendOptions
   }
   const invalidTokens = [];
   let successCount = 0, failureCount = 0;
+  const successTokens = [];
   for (let i = 0; i < tokens.length; i += 500) {
     const batch = tokens.slice(i, i + 500);
     try {
@@ -180,7 +181,7 @@ async function sendToMultipleTokens(tokens, notification, data = {}, sendOptions
       successCount += response.successCount;
       failureCount += response.failureCount;
       response.responses.forEach((item, index) => {
-        if (item.success) return;
+        if (item.success) { successTokens.push(batch[index]); return; }
         if (_invalidError(item.error && item.error.code)) invalidTokens.push(batch[index]);
         else {
           const code = String((item.error && item.error.code) || ''), msg = String((item.error && item.error.message) || '');
@@ -199,7 +200,7 @@ async function sendToMultipleTokens(tokens, notification, data = {}, sendOptions
     }
   }
   if (invalidTokens.length) await _deleteTokens([...new Set(invalidTokens)]);
-  return { successCount, failureCount, invalidTokens };
+  return { successCount, failureCount, invalidTokens, successTokens };
 }
 
 async function sendToToken(token, notification, data = {}) {
@@ -254,7 +255,7 @@ function _warnNoTokens(userIds) {
 let _warnedNoFirebase = false;
 // Browser / installed-website users are reached by web push, not Firebase. Direct messages and DUKA reminders send their
 // own web push; everything else (groups, status, friend requests, ...) goes through here.
-async function _webPush(userIds, notification, data, category) {
+async function _webPush(userIds, notification, data, category, appUsers = new Set()) {
   if (data.type === 'message' || data.type === 'duka_financing') return;
   const db = _db(), web = require('./pushNotificationService');
   const ids = [...new Set((userIds || []).map(Number).filter(Number.isInteger))];
@@ -267,11 +268,12 @@ async function _webPush(userIds, notification, data, category) {
       title: String(notification.title || 'Necpra'), body: String(notification.body || ''), tag,
       ...(notification.imageUrl ? { icon: notification.imageUrl } : {}),
       url: data.url || '/chat.html', data,
-    }, db.sequelize)));
+    }, db.sequelize, appUsers.has(Number(u.id)))));
 }
 
 async function sendToUsers(userIds, notification, data = {}, options = {}) {
-  _webPush(userIds, notification, data, options.category || 'messages')
+  // App first, website second: _webPush runs after Firebase has answered, so it knows who the app already reached.
+  const web = (appUsers) => _webPush(userIds, notification, data, options.category || 'messages', appUsers)
     .catch(e => console.warn('[PushService] web push failed:', e.message));
   if (!isConfigured()) {
     if (!_warnedNoFirebase) {
@@ -279,12 +281,14 @@ async function sendToUsers(userIds, notification, data = {}, options = {}) {
       console.warn('[PushService] Push is DISABLED - Firebase Admin not initialised:', _initErr || 'unknown reason',
         '(set FIREBASE_SERVICE_ACCOUNT on the server)');
     }
+    web();
     return { successCount: 0, failureCount: 0, invalidTokens: [], configured: false };
   }
   const category = options.category || 'messages';
   const rows = await _tokensForUsers(userIds, category);
   if (!rows.length) {
     _warnNoTokens([...new Set((userIds || []).map(Number).filter(Number.isInteger))]);
+    web();
     return { successCount: 0, failureCount: 0, invalidTokens: [], configured: true, noTokens: true };
   }
 
@@ -305,7 +309,10 @@ async function sendToUsers(userIds, notification, data = {}, options = {}) {
     failureCount: a.failureCount + x.failureCount,
     invalidTokens: a.invalidTokens.concat(x.invalidTokens),
   }), { successCount: 0, failureCount: 0, invalidTokens: [] });
-  return { ...total, configured: true };
+  const ok = new Set(parts.flatMap(x => x.successTokens || []));
+  const appUsers = new Set(rows.filter(r => ok.has(r.token) && _hasNativeNotify(r.userAgent)).map(r => Number(r.userId)));
+  web(appUsers);
+  return { ...total, configured: true, appUsers: [...appUsers] };
 }
 
 async function registerToken(userId, token, meta = {}) {
